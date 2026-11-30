@@ -568,6 +568,45 @@ class MvpIntegrationTests {
         Mockito.verify(blobClient).deleteIfExists();
     }
 
+    @Test
+    void publicPagedPlacesShouldPaginateAndFilterInDatabase() throws Exception {
+        MvcResult page0Result = mockMvc.perform(get("/places/paged")
+                        .param("page", "0")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.number").value(0))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andReturn();
+
+        JsonNode page0 = objectMapper.readTree(page0Result.getResponse().getContentAsString());
+        long totalElements = page0.get("totalElements").asLong();
+        assertThat(totalElements).isGreaterThanOrEqualTo(3);
+
+        MvcResult page1Result = mockMvc.perform(get("/places/paged")
+                        .param("page", "1")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.number").value(1))
+                .andExpect(jsonPath("$.size").value(2))
+                .andReturn();
+
+        JsonNode page1 = objectMapper.readTree(page1Result.getResponse().getContentAsString());
+        assertThat(page1.get("content").size()).isGreaterThanOrEqualTo(1);
+        assertThat(page1.get("content").get(0).get("id").asLong())
+                .isNotEqualTo(page0.get("content").get(0).get("id").asLong());
+
+        // Filtro por estado + texto + categoria combinados no SQL
+        mockMvc.perform(get("/places/paged")
+                        .param("state", "BA")
+                        .param("q", "Pelourinho")
+                        .param("page", "0")
+                        .param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].city").value("Salvador"));
+    }
+
     private String loginAndGetToken(String email, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
