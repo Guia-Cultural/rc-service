@@ -5,7 +5,6 @@ import com.rotacultural.rcservice.dtos.places.LocResp;
 import com.rotacultural.rcservice.dtos.places.PlaceImageResp;
 import com.rotacultural.rcservice.dtos.places.PlaceStatusReq;
 import com.rotacultural.rcservice.entities.Categories;
-import com.rotacultural.rcservice.entities.Feedbacks;
 import com.rotacultural.rcservice.entities.PlaceImage;
 import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.Users;
@@ -22,9 +21,14 @@ import com.rotacultural.rcservice.services.storage.ImageFileValidator;
 import com.rotacultural.rcservice.services.storage.MediaAccessService;
 import com.rotacultural.rcservice.services.storage.StorageService;
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,8 +40,11 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -104,11 +111,11 @@ public class PlacesService {
         String normalizedCity = normalizeText(city);
         String normalizedState = normalizeText(state);
 
-        return placesRepository.findByStatusOrderByDateCreateDesc(Status.APROVADO)
+        List<Places> filtered = placesRepository.findByStatusOrderByDateCreateDesc(Status.APROVADO)
                 .stream()
                 .filter(place -> matchesFilters(place, normalizedQ, normalizedCity, normalizedState, catId, price))
-                .map(this::toResponse)
                 .toList();
+        return toResponses(filtered);
     }
 
     @Transactional(readOnly = true)
@@ -124,20 +131,23 @@ public class PlacesService {
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), 50);
 
-        List<LocResp> all = getPublicPlaces(q, city, state, catId, price);
-        int start = Math.min(safePage * safeSize, all.size());
-        int end = Math.min(start + safeSize, all.size());
-
-        return new PageImpl<>(all.subList(start, end), PageRequest.of(safePage, safeSize), all.size());
+        PageRequest pageable = PageRequest.of(
+                safePage,
+                safeSize,
+                Sort.by(Sort.Direction.DESC, "dateCreate", "idLoc")
+        );
+        Page<Places> pageResult = placesRepository.findAll(
+                buildPublicPlacesSpec(q, city, state, catId, price),
+                pageable
+        );
+        List<LocResp> content = toResponses(pageResult.getContent());
+        return new PageImpl<>(content, pageResult.getPageable(), pageResult.getTotalElements());
     }
 
     @Transactional(readOnly = true)
     public List<LocResp> getMyPlaces() {
         Users currentUser = authService.getCurrentUser();
-        return placesRepository.findByCreateBy_IdUserOrderByDateCreateDesc(currentUser.getIdUser())
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(placesRepository.findByCreateBy_IdUserOrderByDateCreateDesc(currentUser.getIdUser()));
     }
 
     @Transactional(readOnly = true)
@@ -146,9 +156,7 @@ public class PlacesService {
                 ? placesRepository.findByStatusOrderByDateCreateDesc(status)
                 : placesRepository.findAllByOrderByDateCreateDesc();
 
-        return places.stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(places);
     }
 
     @Transactional(readOnly = true)
@@ -462,56 +470,137 @@ public class PlacesService {
         return value.trim();
     }
 
+    private Specification<Places> buildPublicPlacesSpec(
+            String q,
+            String city,
+            String state,
+            Long catId,
+            Price price
+    ) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("status"), Status.APROVADO));
+
+            Join<Places, Categories> categoryJoin = root.join("category", JoinType.LEFT);
+
+            if (catId != null) {
+                predicates.add(cb.equal(categoryJoin.get("idCat"), catId));
+            }
+            if (price != null) {
+                predicates.add(cb.equal(root.get("price"), price));
+            }
+            if (city != null && !city.isBlank()) {
+                String pattern = "%" + city.trim().toLowerCase(Locale.ROOT) + "%";
+                predicates.add(cb.like(cb.lower(root.get("city")), pattern));
+            }
+            if (state != null && !state.isBlank()) {
+                String normalizedState = state.trim().toLowerCase(Locale.ROOT);
+                String pattern = "%" + normalizedState + "%";
+                predicates.add(cb.or(
+                        cb.equal(cb.lower(root.get("state")), normalizedState),
+                        cb.like(cb.lower(root.get("state")), pattern)
+                ));
+            }
+            if (q != null && !q.isBlank()) {
+                String pattern = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("name")), pattern),
+                        cb.like(cb.lower(root.get("description")), pattern),
+                        cb.like(cb.lower(root.get("city")), pattern),
+                        cb.like(cb.lower(root.get("state")), pattern),
+                        cb.like(cb.lower(root.get("address")), pattern),
+                        cb.like(cb.lower(categoryJoin.get("name")), pattern)
+                ));
+            }
+
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+    }
+
     public LocResp toResponse(Places place) {
-        LocResp response = new LocResp();
-        response.setId(place.getIdLoc());
-        response.setName(place.getName());
-        response.setDescription(place.getDescription());
-        response.setCatId(place.getCategory() != null ? place.getCategory().getIdCat() : null);
-        response.setCategoryName(place.getCategory() != null ? place.getCategory().getName() : null);
-        response.setAddress(place.getAddress());
-        response.setCity(place.getCity());
-        response.setState(place.getState());
-        response.setCountry(place.getCountry());
-        response.setLatitude(place.getLatitude());
-        response.setLongitude(place.getLongitude());
-        response.setBusinessHours(place.getBusinessHours());
-        response.setPrice(place.getPrice());
-        response.setEstimatedCost(place.getEstimatedCost());
-        response.setCoverImage(mediaAccessService.toAccessibleUrl(place.getCoverImage(), place.getStatus()));
-        response.setOfficialWebsite(place.getOfficialWebsite());
-        response.setTicketLink(place.getTicketLink());
-        response.setContact(place.getContact());
-        response.setUserId(place.getCreateBy().getIdUser());
-        response.setCreatorName(place.getCreateBy().getName());
-        response.setStatus(place.getStatus());
-        response.setRejectionReason(place.getRejectionReason());
-        response.setDateCreate(place.getDateCreate());
+        return toResponses(List.of(place)).get(0);
+    }
 
-        List<PlaceImageResp> imageResps = placeImageRepository
-                .findByPlace_IdLocOrderByCoverDescDateCreateAsc(place.getIdLoc())
-                .stream()
-                .map(image -> toImageResponse(image, place.getStatus()))
-                .toList();
-        response.setImages(imageResps);
-
-        if ((response.getCoverImage() == null || response.getCoverImage().isBlank()) && !imageResps.isEmpty()) {
-            response.setCoverImage(imageResps.get(0).getUrl());
+    private List<LocResp> toResponses(List<Places> places) {
+        if (places == null || places.isEmpty()) {
+            return List.of();
         }
 
-        List<Feedbacks> feedbacks = feedbacksRepository.findByPlaces_IdLocOrderByDateCreateDesc(place.getIdLoc());
-        response.setReviewCount(feedbacks.size());
-        if (!feedbacks.isEmpty()) {
-            double avg = feedbacks.stream()
-                    .mapToDouble(Feedbacks::getAssessment)
-                    .average()
-                    .orElse(0.0);
-            response.setAverageRating(Math.round(avg * 10.0) / 10.0);
-        } else {
-            response.setAverageRating(0.0);
+        List<Long> placeIds = places.stream().map(Places::getIdLoc).toList();
+
+        // Carrega imagens e métricas de avaliação em lote para eliminar consultas N+1 nas listagens
+        Map<Long, List<PlaceImageResp>> imagesByPlaceId = new HashMap<>();
+        Map<Long, Status> statusByPlaceId = new HashMap<>();
+        for (Places place : places) {
+            statusByPlaceId.put(place.getIdLoc(), place.getStatus());
         }
 
-        return response;
+        for (PlaceImage image : placeImageRepository.findByPlace_IdLocInOrderByCoverDescDateCreateAsc(placeIds)) {
+            Long placeId = image.getPlace().getIdLoc();
+            Status placeStatus = statusByPlaceId.getOrDefault(placeId, Status.EM_AVALIACAO);
+            imagesByPlaceId
+                    .computeIfAbsent(placeId, ignored -> new ArrayList<>())
+                    .add(toImageResponse(image, placeStatus));
+        }
+
+        Map<Long, RatingStats> statsByPlaceId = new HashMap<>();
+        for (Object[] row : feedbacksRepository.findRatingStatsByPlaceIds(placeIds)) {
+            Long placeId = ((Number) row[0]).longValue();
+            double avg = row[1] != null ? ((Number) row[1]).doubleValue() : 0.0;
+            int count = row[2] != null ? ((Number) row[2]).intValue() : 0;
+            statsByPlaceId.put(placeId, new RatingStats(Math.round(avg * 10.0) / 10.0, count));
+        }
+
+        List<LocResp> responses = new ArrayList<>(places.size());
+        for (Places place : places) {
+            LocResp response = new LocResp();
+            response.setId(place.getIdLoc());
+            response.setName(place.getName());
+            response.setDescription(place.getDescription());
+            response.setCatId(place.getCategory() != null ? place.getCategory().getIdCat() : null);
+            response.setCategoryName(place.getCategory() != null ? place.getCategory().getName() : null);
+            response.setAddress(place.getAddress());
+            response.setCity(place.getCity());
+            response.setState(place.getState());
+            response.setCountry(place.getCountry());
+            response.setLatitude(place.getLatitude());
+            response.setLongitude(place.getLongitude());
+            response.setBusinessHours(place.getBusinessHours());
+            response.setPrice(place.getPrice());
+            response.setEstimatedCost(place.getEstimatedCost());
+            response.setCoverImage(mediaAccessService.toAccessibleUrl(place.getCoverImage(), place.getStatus()));
+            response.setOfficialWebsite(place.getOfficialWebsite());
+            response.setTicketLink(place.getTicketLink());
+            response.setContact(place.getContact());
+            response.setUserId(place.getCreateBy().getIdUser());
+            response.setCreatorName(place.getCreateBy().getName());
+            response.setStatus(place.getStatus());
+            response.setRejectionReason(place.getRejectionReason());
+            response.setDateCreate(place.getDateCreate());
+
+            List<PlaceImageResp> imageResps = imagesByPlaceId.getOrDefault(place.getIdLoc(), Collections.emptyList());
+            response.setImages(imageResps);
+
+            if ((response.getCoverImage() == null || response.getCoverImage().isBlank()) && !imageResps.isEmpty()) {
+                response.setCoverImage(imageResps.get(0).getUrl());
+            }
+
+            RatingStats stats = statsByPlaceId.get(place.getIdLoc());
+            if (stats != null) {
+                response.setAverageRating(stats.average());
+                response.setReviewCount(stats.count());
+            } else {
+                response.setAverageRating(0.0);
+                response.setReviewCount(0);
+            }
+
+            responses.add(response);
+        }
+
+        return responses;
+    }
+
+    private record RatingStats(double average, int count) {
     }
 
     private PlaceImageResp toImageResponse(PlaceImage image, Status placeStatus) {

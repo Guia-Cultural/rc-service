@@ -39,3 +39,12 @@ build/
 
 # Uploads locais de desenvolvimento
 uploads/
+
+# Logs, bytecode, SO, worktrees e pastas operacionais/docs locais
+*.log
+*.class
+.DS_Store
+Thumbs.db
+.worktrees/
+/deploy/
+/docs/
