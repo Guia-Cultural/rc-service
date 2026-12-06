@@ -1,37 +1,38 @@
-# CI/CD Azure e repositório privado — Rota Cultural
+# CI/CD Azure — Rota Cultural
 
-Este guia prepara `Guia-Cultural/rc-service` para funcionar como repositório **privado**, com testes em pushes/PRs e publicação no Azure Container Apps **somente após ativação explícita**. Nenhuma mudança de visibilidade ou provisionamento na Azure é feita pelo workflow.
+O repositório `Guia-Cultural/rc-service` é **público**, por decisão do grupo. O deploy fica desligado enquanto `ENABLE_AZURE_DEPLOY` estiver ausente ou tiver um valor diferente de `true`.
 
-## Estado inicial e ativação
+## Fluxo do workflow
 
-O workflow `.github/workflows/azure-ci-cd.yml` executa `./mvnw clean verify` com MySQL 8 isolado em pushes na `main`, pull requests para a `main` e execução manual. **O job de deploy fica desabilitado** até definir `ENABLE_AZURE_DEPLOY=true` nas variáveis de Actions do repositório. Mesmo ativado, exige que o job de testes tenha passado.
+1. Push na `main`, PR para a `main` e execução manual rodam `./mvnw -B -ntp clean verify` com Java 25 e MySQL 8 isolado no runner. O deploy exige testes aprovados, execução na `main` e a variável de ativação. PRs executam apenas os testes.
+2. No deploy, o workflow compara o início e o fim do push em `src/main/resources/db/migration/`. Se houve mudança, um administrador deve aplicar previamente as migrações DDL pendentes e definir `MIGRATIONS_APPLIED_SHA` com o SHA exato do commit. Uma execução manual exige essa confirmação para o SHA selecionado, pois pode repetir um push bloqueado. Essa checagem compara o SHA informado, sem acessar o banco de produção.
+3. Com a aprovação do GitHub Environment `production`, o job autentica via OIDC no Azure. O Maven Jib compila e publica `acrrotacultural26.azurecr.io/rc-service:<SHA do commit>`. O workflow compara o digest calculado pelo Jib com o retornado pelo ACR para a tag do commit.
+4. Antes de atualizar, o job registra a imagem do template e a última revisão pronta como outputs e no resumo. Se o Express omitir `latestReadyRevisionName`, o workflow tenta identificar uma única revisão ativa e saudável com a mesma imagem. Quando a revisão fica indeterminada, o resumo ainda registra a imagem para rollback.
+5. O job usa `az containerapp update --image` para apontar `rc-service-api` ao digest no ACR. A atualização solicita apenas a troca da imagem e conserva as configurações existentes da aplicação.
+6. O workflow aguarda, por até dez minutos, a revisão mais recente estar ativa, com estado `Healthy` e execução `Running` ou `RunningAtMaxScale`. O template da aplicação e o da revisão precisam corresponder exatamente à imagem solicitada. Em modo de revisão única (`Single`), o tráfego segue a última revisão pronta. Em modo `Multiple`, todas as rotas com peso positivo precisam totalizar 100% e apontar para a nova revisão, pelo nome ou por `latestRevision: true`.
+7. Depois de confirmar revisão e tráfego, o job consulta `GET /health` via HTTPS com novas tentativas até receber JSON com `"status":"UP"`. O resumo registra a imagem e a revisão verificadas. Se a atualização falhar após ser tentada ou a verificação falhar, o job reaplica a imagem anterior e repete as verificações de revisão, tráfego e `/health`. O resultado do job continua sendo falha mesmo que o rollback seja verificado.
 
-**Antes de habilitar o deploy automático:**
+## Checklist de ativação — BLOQUEADO POR CONFIGURAÇÃO
 
-1. Integre e teste o PR na `main`. A `main` deve conter a versão completa de produção (o conjunto de PRs #9, #10 e #11, conforme revisão do grupo). Deploy de uma `main` incompleta pode regredir a API.
-2. No GitHub, em `Settings → Environments`, crie o ambiente `production` e configure *required reviewers* e restrição de branch `main`, conforme os recursos disponíveis no plano. Com aprovação obrigatória, um push não substitui a produção sem revisão.
-3. Na Azure, crie ou utilize um principal de serviço com autenticação **OIDC federada** para GitHub Actions. O assunto federado do ambiente é `repo:Guia-Cultural/rc-service:environment:production`; audience `api://AzureADTokenExchange`. Use o tenant correto. Não armazene client secrets.
-4. Conceda permissões mínimas necessárias ao principal OIDC: push no ACR `acrrotacultural26` (por exemplo, `AcrPush` para registry em modo RBAC apropriado) e atualização da Container App existente `rc-service-api` no grupo `rg-rotacultural` (por exemplo, role compatível de Container Apps restrita ao recurso). Confirme o modo de permissões do ACR e a possibilidade de leitura de resource group/Container Apps environment, sem conceder acesso geral a recursos não relacionados. Não altere a identidade `id-rc-service`, que é usada em tempo de execução.
-5. Em `Settings → Secrets and variables → Actions → Variables`, configure `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (a assinatura deve ser `de7d7912-a0cf-438f-9a3a-e7c985dc794a`). Esses valores são identificadores, não senhas.
-6. **Antes** de definir `ENABLE_AZURE_DEPLOY=true`, valide em ambiente autorizado se `az containerapp update --image` funciona com o workload profile Express/Consumption atual **sem modificar secrets, CORS, identidades, probes, ingress ou escala**. A implantação anterior do projeto utilizou ARM PUT especificamente devido a limitações da CLI em Express. Se o comando não atender aos requisitos, adapte o workflow para uma atualização mínima verificada e revisada; não execute o ARM PUT de `deploy/azure-deploy.ps1` diretamente no CI, pois ele recompõe segredos de produção.
-7. Habilite `ENABLE_AZURE_DEPLOY=true` e confirme uma execução com aprovação manual. O workflow compila a imagem com Maven/Jib e ACR por digest, atualiza a **imagem** do aplicativo já existente e verifica o FQDN e `/health`. Não cria App, ACR, MySQL, Storage ou identidade.
-8. Ao encerrar uma janela de publicação ou durante incidentes, desabilite o deploy removendo a variável ou atribuindo `false`.
+Antes da primeira janela de ativação, confirme cada item com os administradores. A existência e a configuração da credencial federada e do Environment ainda precisam ser verificadas.
 
-## Repositório privado
+- [ ] **GitHub Environment `production`** com revisores obrigatórios e regra que permite deploy apenas da branch `main`. Confira também se a `main` reúne a versão completa que o grupo aprovou para produção.
+- [ ] **Credencial federada no Microsoft Entra ID** com issuer `https://token.actions.githubusercontent.com`, subject `repo:Guia-Cultural/rc-service:environment:production` e audience `api://AzureADTokenExchange`. O principal do workflow autentica por OIDC, sem client secret.
+- [ ] **RBAC de privilégio mínimo.** No ACR `acrrotacultural26`, conceda `AcrPush` no escopo do registry, compatível com o modo de autorização configurado, e leitura do recurso nesse mesmo escopo para `az acr show`. Para `rc-service-api`, use uma role restrita à Container App existente, com leitura da aplicação e revisões e atualização da aplicação. Confirme se a CLI requer leitura adicional de algum recurso vinculado e, se necessário, limite-a a esse recurso. A identidade de runtime `id-rc-service` é gerenciada separadamente.
+- [ ] **Variáveis de Actions** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` e `AZURE_SUBSCRIPTION_ID` com os identificadores da identidade federada e da assinatura esperada `de7d7912-a0cf-438f-9a3a-e7c985dc794a`.
+- [ ] **Variável `MIGRATIONS_APPLIED_SHA`** com o SHA inteiro do commit, após aplicar qualquer DDL pendente com credencial administrativa. Se um push ficar bloqueado por migração, mantenha o deploy desabilitado até confirmar o schema para a versão a publicar. O próximo push é comparado apenas com o seu próprio SHA anterior.
+- [ ] **Compatibilidade com Container Apps Express.** Em ambiente autorizado, confirme que `az containerapp update --image` preserva a configuração da aplicação e que a CLI retorna os campos de revisão e tráfego usados na verificação. O histórico do projeto registra limitações de CLI no Express. Se o comando falhar, interrompa a ativação e investigue.
+- [ ] **Variável de repositório `ENABLE_AZURE_DEPLOY`** mantida ausente ou em `false` até a janela combinada. Depois de concluir os itens acima, defina `true` para testar primeiro com `workflow_dispatch`, na `main`, e aprove a execução no Environment. Ao encerrar a janela, remova a variável ou defina `false` se o deploy ainda precisar ficar desligado.
 
-A conexão GitHub utilizada para preparar esta mudança **não expõe uma ação de alteração de visibilidade**. Depois de revisar a automação, entre em `https://github.com/Guia-Cultural/rc-service/settings`, abra `Danger Zone → Change repository visibility → Make private` e confirme como administrador da organização. Verifique as permissões do GitHub Actions na organização e eventuais restrições dos colaboradores.
+## Rollback manual e teste
 
-**Tornar `rc-service` privado não apaga a imagem já presente no ACR nem derruba o Container Apps.** GitHub Actions pode executar no repositório privado, sujeito à política de Actions, faturamento/cotas e permissões da organização. A publicação futura depende do OIDC, das funções RBAC e do funcionamento do comando de atualização de imagem. A Vercel usa o repositório distinto `rc-web`, que não é alterado aqui.
+Na janela combinada, execute primeiro `workflow_dispatch` na `main` com o schema confirmado para aquele SHA. Após a aprovação, acompanhe a revisão, o tráfego e o resultado do `/health`. Copie a referência completa com digest da seção **Versão anterior** no resumo do job. Confirme que o manifesto ainda está no ACR. Use essa referência para ensaiar a restauração de uma versão conhecida em ambiente equivalente ou na janela de produção aprovada.
 
-## Diagnóstico
+```bash
+az containerapp update \
+  --resource-group rg-rotacultural \
+  --name rc-service-api \
+  --image '<referência completa com o digest anterior registrado no resumo>'
+```
 
-- Testes falhando: examine MySQL 8, JDK 25, o profile `migration` e Flyway; o banco do runner é isolado.
-- OIDC falhando: confira `repo:Guia-Cultural/rc-service:environment:production`, tenant, audience e restrições da identidade federada.
-- ACR negando push: confira o modo de autorização do registry e permissões de push do principal OIDC.
-- `az containerapp update` falhando: **não execute deploy forçado nem recrie recursos**; investigue limitações Express e documente correção.
-- `/health` falhando: verifique a revisão, logs e o consumo de memória; não altere configurações ou segredos automaticamente.
-- `ENABLE_AZURE_DEPLOY` ausente/false: testes rodam, deploy é ignorado (*skipped*).
-
-Nenhuma credencial da base de produção ou JWT é necessária ao job de build. Os segredos de runtime existentes devem permanecer sob gerenciamento atual do Container Apps.
-
-**Esta configuração não comprova deploy automático funcional até ser validada em execução autorizada.**
+Aguarde a revisão com o digest restaurado ficar saudável e receber o tráfego da aplicação. Em seguida, confirme `"status":"UP"` em `https://<fqdn-da-aplicação>/health`. O rollback troca a imagem. A versão anterior precisa ser compatível com o schema já aplicado. Para ensaiar a falha que aciona o rollback automático, use um ambiente equivalente fora de produção com uma imagem anterior saudável.

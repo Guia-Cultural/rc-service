@@ -86,6 +86,30 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check production migration approval
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          MIGRATIONS_APPLIED_SHA: ${{ vars.MIGRATIONS_APPLIED_SHA }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$PUSH_BEFORE" == 0000000000000000000000000000000000000000 ]]; then
+              PUSH_BEFORE="$(git hash-object -w -t tree /dev/null)"
+            fi
+            if ! git cat-file -e "${PUSH_BEFORE}^{tree}"; then
+              echo "::error::Não foi possível localizar a base do push para verificar as migrações."
+              exit 1
+            fi
+            changed="$(git diff --name-only "$PUSH_BEFORE" "$GITHUB_SHA" -- src/main/resources/db/migration/)"
+            if [[ -z "$changed" ]]; then exit 0; fi
+          fi
+          # Uma execução manual também pode repetir um push bloqueado.
+          if [[ "$MIGRATIONS_APPLIED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Aplique previamente as migrações DDL pendentes com credencial administrativa e confirme o schema definindo MIGRATIONS_APPLIED_SHA=$GITHUB_SHA."
+            exit 1
+          fi
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
@@ -119,21 +143,42 @@ jobs:
           export RC_ACR_USERNAME='00000000-0000-0000-0000-000000000000'
           export RC_ACR_TOKEN="$auth_token"
           trap 'unset RC_ACR_USERNAME RC_ACR_TOKEN auth_token' EXIT
+          tagged_image="${ACR_NAME}.azurecr.io/${IMAGE_REPOSITORY}:${GITHUB_SHA}"
           chmod +x mvnw
-          ./mvnw -B -ntp -DskipTests compile jib:build
+          ./mvnw -B -ntp -DskipTests "-Djib.to.image=$tagged_image" compile jib:build
           digest="$(tr -d '\r\n' < target/jib-image.digest)"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid image digest"; exit 1; }
-          remote="$(az acr manifest show-metadata --registry "$ACR_NAME" --name 'rc-service:mvp' --query digest -o tsv)"
+          remote="$(az acr manifest show-metadata --registry "$ACR_NAME" --name "${IMAGE_REPOSITORY}:${GITHUB_SHA}" --query digest -o tsv)"
           [ "$remote" = "$digest" ] || { echo "::error::ACR digest mismatch"; exit 1; }
           echo "image=${ACR_NAME}.azurecr.io/${IMAGE_REPOSITORY}@${digest}" >> "$GITHUB_OUTPUT"
+      - name: Record the previous image and revision
+        id: previous
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(az containerapp show -g "$RESOURCE_GROUP" -n "$CONTAINER_APP" \
+            --query '{image:properties.template.containers[0].image, readyRevision:properties.latestReadyRevisionName}' -o json)"
+          image="$(jq -er '.image | select(type == "string" and length > 0)' <<< "$app")" || {
+            echo "::error::Não foi possível registrar a imagem anterior para rollback."
+            exit 1
+          }
+          revision="$(jq -r '.readyRevision // empty' <<< "$app")"
+          # O Express pode omitir latestReadyRevisionName.
+          if [[ -z "$revision" ]] && revisions="$(az containerapp revision list -g "$RESOURCE_GROUP" -n "$CONTAINER_APP" \
+            --query '[?properties.active].{name:name, image:properties.template.containers[0].image, health:properties.healthState}' -o json)"; then
+            revision="$(jq -r --arg image "$image" \
+              '[.[] | select(.image == $image and .health == "Healthy") | .name] | if length == 1 then .[0] else empty end' <<< "$revisions")"
+          fi
+          printf 'image=%s\nrevision=%s\n' "$image" "$revision" >> "$GITHUB_OUTPUT"
+          printf '### Versão anterior\n\n- Imagem: `%s`\n- Revisão pronta: `%s`\n\n' \
+            "$image" "${revision:-indisponível}" >> "$GITHUB_STEP_SUMMARY"
       - name: Update only the image of the existing Container App
+        id: update
         shell: bash
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: |
           set -euo pipefail
-          # This command must be validated against the existing Express environment
-          # before ENABLE_AZURE_DEPLOY is set to true. It does not recreate resources.
           az containerapp update \
             --resource-group "$RESOURCE_GROUP" \
             --name "$CONTAINER_APP" \
@@ -144,17 +189,19 @@ jobs:
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: |
+          bash .github/scripts/verify-container-app.sh "$IMAGE" 'Versão implantada'
+      - name: Restore the previous image and verify health
+        if: >-
+          failure() && steps.previous.outputs.image != '' &&
+          (steps.update.outcome == 'success' || steps.update.outcome == 'failure')
+        shell: bash
+        env:
+          IMAGE: ${{ steps.previous.outputs.image }}
+        run: |
           set -euo pipefail
-          observed="$(az containerapp show -g "$RESOURCE_GROUP" -n "$CONTAINER_APP" --query 'properties.template.containers[0].image' -o tsv)"
-          [ "$observed" = "$IMAGE" ] || { echo "::error::Unexpected deployed image"; exit 1; }
-          fqdn="$(az containerapp show -g "$RESOURCE_GROUP" -n "$CONTAINER_APP" --query 'properties.configuration.ingress.fqdn' -o tsv)"
-          [ -n "$fqdn" ] || { echo "::error::Missing application FQDN"; exit 1; }
-          healthy=0
-          for attempt in $(seq 1 18); do
-            if curl --fail --silent --show-error --max-time 20 "https://${fqdn}/health" | grep -q '"status":"UP"'; then
-              healthy=1
-              break
-            fi
-            sleep 10
-          done
-          [ "$healthy" -eq 1 ] || { echo "::error::Health verification failed"; exit 1; }
+          az containerapp update \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$CONTAINER_APP" \
+            --image "$IMAGE" \
+            --only-show-errors -o none
+          bash .github/scripts/verify-container-app.sh "$IMAGE" 'Rollback verificado'
