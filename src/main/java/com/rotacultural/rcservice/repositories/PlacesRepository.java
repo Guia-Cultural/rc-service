@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,6 +20,20 @@ import java.util.Optional;
 public interface PlacesRepository extends JpaRepository<Places, Long>, JpaSpecificationExecutor<Places> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Places> findForUpdateByIdLoc(Long idLoc);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Places> findForUpdateBySourceAndExternalId(String source, String externalId);
+
+    Optional<NearbyPlace> findFirstByWikidataIdOrderByIdLoc(String wikidataId);
+
+    List<NearbyPlace> findByCityAndStateOrderByIdLoc(String city, String state);
+
+    interface NearbyPlace {
+        Long getIdLoc();
+        String getName();
+        BigDecimal getLatitude();
+        BigDecimal getLongitude();
+    }
 
     @Override
     @EntityGraph(attributePaths = {"category", "createBy"})

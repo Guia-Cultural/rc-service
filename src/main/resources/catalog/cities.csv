@@ -1,0 +1,47 @@
+qid;name;uf;region;ibge
+Q36947;Salvador;BA;Nordeste;2927408
+Q8678;Rio de Janeiro;RJ;Sudeste;3304557
+Q174;São Paulo;SP;Sudeste;3550308
+Q48344;Recife;PE;Nordeste;2611606
+Q43463;Fortaleza;CE;Nordeste;2304400
+Q12829733;Belém;PA;Norte;1501402
+Q40236;Manaus;AM;Norte;1302603
+Q28441;São Luís;MA;Nordeste;2111300
+Q131620;Natal;RN;Nordeste;2408102
+Q167436;João Pessoa;PB;Nordeste;2507507
+Q168888;Maceió;AL;Nordeste;2704302
+Q170578;Aracaju;SE;Nordeste;2800308
+Q165341;Teresina;PI;Nordeste;2211001
+Q42800;Belo Horizonte;MG;Sudeste;3106200
+Q168376;Vitória;ES;Sudeste;3205309
+Q4361;Curitiba;PR;Sul;4106902
+Q132997;Florianópolis;SC;Sul;4205407
+Q40269;Porto Alegre;RS;Sul;4314902
+Q2844;Brasília;DF;Centro-Oeste;5300108
+Q83189;Goiânia;GO;Centro-Oeste;5208707
+Q170762;Cuiabá;MT;Centro-Oeste;5103403
+Q168929;Campo Grande;MS;Centro-Oeste;5002704
+Q178993;Palmas;TO;Norte;1721000
+Q172512;Porto Velho;RO;Norte;1100205
+Q171612;Rio Branco;AC;Norte;1200401
+Q180215;Macapá;AP;Norte;1600303
+Q181056;Boa Vista;RR;Norte;1400100
+Q188905;Ouro Preto;MG;Sudeste;3146107
+Q926729;Paraty;RJ;Sudeste;3303807
+Q28301;Olinda;PE;Nordeste;2609600
+Q189043;Petrópolis;RJ;Sudeste;3303906
+Q1003423;Tiradentes;MG;Sudeste;3168804
+Q202316;Foz do Iguaçu;PR;Sul;4108304
+Q694833;Gramado;RS;Sul;4309100
+Q499922;Porto Seguro;BA;Nordeste;2925303
+Q768535;Bonito;MS;Centro-Oeste;5002209
+Q1762223;Lençóis;BA;Nordeste;2919306
+Q34028;Diamantina;MG;Sudeste;3121605
+Q81882;Santos;SP;Sudeste;3548500
+Q984567;Mariana;MG;Sudeste;3140001
+Q740965;São João del-Rei;MG;Sudeste;3162500
+Q985576;Cachoeira;BA;Nordeste;2904902
+Q988797;Pirenópolis;GO;Centro-Oeste;5217302
+Q651860;Embu das Artes;SP;Sudeste;3515004
+Q669305;Cotia;SP;Sudeste;3513009
+Q945061;Ilhabela;SP;Sudeste;3520400

@@ -1,0 +1,220 @@
+package com.rotacultural.rcservice.services.catalog;
+
+import com.rotacultural.rcservice.config.CatalogProperties;
+import com.rotacultural.rcservice.dtos.catalog.CatalogRunResp;
+import com.rotacultural.rcservice.entities.CatalogSyncRun;
+import com.rotacultural.rcservice.entities.CatalogSyncRun.Status;
+import com.rotacultural.rcservice.entities.CatalogSyncRun.TriggerSource;
+import com.rotacultural.rcservice.repositories.CatalogSyncRunRepository;
+import jakarta.persistence.EntityManager;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+
+@Service
+public class CatalogSyncService {
+    private static final String START_LOCK = "CONCAT('rc-catalog:', SHA1(DATABASE()))";
+    static final String BUDGET_ERROR =
+            "Limite de chamadas externas atingido. Aumente catalog.max-api-calls-per-run para retomar.";
+
+    private final CatalogSyncRunRepository runs;
+    private final CatalogPlaceWriter writer;
+    private final CatalogSource source;
+    private final CatalogCities cities;
+    private final CatalogProperties properties;
+    private final JdbcTemplate jdbc;
+    private final EntityManager entityManager;
+    private final TransactionTemplate transaction;
+
+    public CatalogSyncService(CatalogSyncRunRepository runs, CatalogPlaceWriter writer, CatalogSource source,
+                              CatalogCities cities, CatalogProperties properties, JdbcTemplate jdbc,
+                              EntityManager entityManager, PlatformTransactionManager transactionManager) {
+        this.runs = runs;
+        this.writer = writer;
+        this.source = source;
+        this.cities = cities;
+        this.properties = properties;
+        this.jdbc = jdbc;
+        this.entityManager = entityManager;
+        this.transaction = new TransactionTemplate(transactionManager);
+    }
+
+    public StartResult start(boolean dryRun, TriggerSource trigger, String cityFilter) {
+        List<CatalogSource.City> selected = cities.select(cityFilter);
+        return transaction.execute(ignored -> {
+            lockStart();
+            LocalDateTime now = now();
+            var running = runs.findFirstByStatusOrderByIdRunDesc(Status.RUNNING);
+            if (running.isPresent()) {
+                CatalogSyncRun run = running.get();
+                if (run.getLeaseUntil() != null && !run.getLeaseUntil().isBefore(now)) {
+                    throw busy();
+                }
+                if (cityFilter != null && !cityFilter.isBlank() && !selected.equals(cities.forRun(run.getReport()))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A execução em aberto usa outro filtro de cidades");
+                }
+                return new StartResult(false, response(run));
+            }
+
+            if (!dryRun) {
+                writer.ensureSystemUser();
+            }
+            CatalogSyncRun run = new CatalogSyncRun();
+            run.setDryRun(dryRun);
+            run.setTriggerSource(trigger.name());
+            run.setStartedAt(now);
+            run.setTotalCities(selected.size());
+            run.setReport(cities.plan(selected));
+            return new StartResult(true, response(runs.save(run)));
+        });
+    }
+
+    public CatalogRunResp step(long id) {
+        Step step = transaction.execute(ignored -> acquire(id));
+        try {
+            CatalogSource.CityResult result = source.fetch(step.city(), () -> countCall(step));
+            return transaction.execute(ignored -> finish(step, result, null));
+        } catch (BudgetReached ex) {
+            return transaction.execute(ignored -> pause(step));
+        } catch (ResponseStatusException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw ex;
+            }
+            String message = ex instanceof CatalogHttpClient.Failure ? ex.getMessage()
+                    : "Falha ao processar a cidade (" + ex.getClass().getSimpleName() + ")";
+            return transaction.execute(ignored -> finish(step, null, message));
+        }
+    }
+
+    public List<CatalogRunResp> list() {
+        return runs.findTop20ByOrderByIdRunDesc().stream().map(this::response).toList();
+    }
+
+    public CatalogRunResp get(long id) {
+        return response(runs.findById(id).orElseThrow(CatalogSyncService::notFound));
+    }
+
+    private void lockStart() {
+        Integer locked = jdbc.queryForObject("SELECT GET_LOCK(" + START_LOCK + ", 0)", Integer.class);
+        if (!Integer.valueOf(1).equals(locked)) {
+            throw busy();
+        }
+        // O lock de sessão cobre inclusive o commit do INSERT, quando a tabela está vazia.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                jdbc.queryForObject("SELECT RELEASE_LOCK(" + START_LOCK + ")", Integer.class);
+            }
+        });
+    }
+
+    private Step acquire(long id) {
+        LocalDateTime now = now();
+        LocalDateTime lease = now.plusMinutes(10);
+        int acquired = runs.acquireLease(id, now, lease);
+        CatalogSyncRun run = runs.findById(id).orElseThrow(CatalogSyncService::notFound);
+        if (run.getStatus() != Status.RUNNING) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Sincronização já encerrada");
+        }
+        if (acquired == 0) {
+            throw busy();
+        }
+        List<CatalogSource.City> plan = cities.forRun(run.getReport());
+        if (plan.size() != run.getTotalCities()) {
+            throw new IllegalStateException("A lista de cidades mudou desde o início da execução");
+        }
+        var step = new Step(id, run.getNextCityIndex(), lease, plan.get(run.getNextCityIndex()));
+        entityManager.detach(run);
+        return step;
+    }
+
+    private void countCall(Step step) {
+        if (runs.countApiCall(step.id(), step.lease(), properties.getMaxApiCallsPerRun()) == 0) {
+            throw new BudgetReached();
+        }
+    }
+
+    private CatalogRunResp pause(Step step) {
+        CatalogSyncRun run = ownRun(step);
+        run.setLastError(BUDGET_ERROR);
+        run.setLeaseUntil(null);
+        return response(run);
+    }
+
+    private CatalogRunResp finish(Step step, CatalogSource.CityResult result, String error) {
+        CatalogSyncRun run = ownRun(step);
+        LocalDateTime now = now();
+        String line = step.city().name() + "/" + step.city().state() + " — ";
+        if (error != null) {
+            run.setErrorCount(run.getErrorCount() + 1);
+            run.setLastError(CatalogText.limited(error, 500));
+            line += "erro: " + run.getLastError();
+        } else {
+            CatalogPlaceWriter.Counts counts = writer.apply(step.city(), result, run.isDryRun(), now);
+            counts.addTo(run);
+            line += counts.reportLine(run.isDryRun());
+            if (result.warning() != null) {
+                line += " | " + result.warning();
+            }
+            if (BUDGET_ERROR.equals(run.getLastError())) {
+                run.setLastError(null);
+            }
+        }
+
+        run.setReport(run.getReport() == null ? line : run.getReport() + "\n" + line);
+        run.setNextCityIndex(step.cityIndex() + 1);
+        run.setLeaseUntil(null);
+        if (run.getNextCityIndex() == run.getTotalCities()) {
+            run.setStatus(run.getErrorCount() == 0 ? Status.COMPLETED : Status.COMPLETED_WITH_ERRORS);
+            run.setFinishedAt(now);
+        }
+        return response(run);
+    }
+
+    private CatalogSyncRun ownRun(Step step) {
+        CatalogSyncRun run = runs.findForUpdateByIdRun(step.id()).orElseThrow(CatalogSyncService::notFound);
+        if (run.getStatus() != Status.RUNNING || run.getNextCityIndex() != step.cityIndex()
+                || !step.lease().equals(run.getLeaseUntil())) {
+            throw busy();
+        }
+        return run;
+    }
+
+    private CatalogRunResp response(CatalogSyncRun run) {
+        return new CatalogRunResp(run.getIdRun(), run.getStatus(), run.isDryRun(), run.getTriggerSource(),
+                run.getStartedAt(), run.getFinishedAt(), run.getLeaseUntil(), run.getNextCityIndex(),
+                run.getTotalCities(), run.getStatus() != Status.RUNNING, run.getCreatedCount(), run.getUpdatedCount(),
+                run.getUnchangedCount(), run.getLockedCount(), run.getDuplicateCount(), run.getWithoutPhotoCount(),
+                run.getRejectedCount(), run.getErrorCount(), run.getApiCalls(), run.getLastError(),
+                CatalogCities.reportLines(run.getReport()));
+    }
+
+    private static LocalDateTime now() {
+        return LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+    }
+
+    private static ResponseStatusException busy() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "Sincronização em andamento");
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "Sincronização não encontrada");
+    }
+
+    private record Step(long id, int cityIndex, LocalDateTime lease, CatalogSource.City city) {}
+    private static class BudgetReached extends RuntimeException {}
+
+    public record StartResult(boolean created, CatalogRunResp run) {}
+}

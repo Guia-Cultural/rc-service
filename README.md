@@ -11,12 +11,13 @@ API REST do projeto **Rota Cultural**, desenvolvida em **Java 25**, **Spring Boo
 3. [Configuração de Ambiente e Segurança](#configuração-de-ambiente-e-segurança)
 4. [Banco de Dados, Migrations e Seed Inicial](#banco-de-dados-migrations-e-seed-inicial)
 5. [Storage de Imagens (Local e Produção / Azure Blob)](#storage-de-imagens-local-e-produção--azure-blob)
-6. [Como Executar Localmente](#como-executar-localmente)
-7. [Testes Automatizados](#testes-automatizados)
-8. [Docker](#docker)
-9. [Papéis (Roles) e Regras de Autorização](#papéis-roles-e-regras-de-autorização)
-10. [Principais Endpoints da API](#principais-endpoints-da-api)
-11. [Status do MVP](#status-do-mvp)
+6. [Catálogo automático](#catálogo-automático)
+7. [Como Executar Localmente](#como-executar-localmente)
+8. [Testes Automatizados](#testes-automatizados)
+9. [Docker](#docker)
+10. [Papéis (Roles) e Regras de Autorização](#papéis-roles-e-regras-de-autorização)
+11. [Principais Endpoints da API](#principais-endpoints-da-api)
+12. [Status do MVP](#status-do-mvp)
 
 ---
 
@@ -82,8 +83,9 @@ cp .env.example .env
   - `src/main/resources/db/migration/V1__baseline_schema.sql`
   - `src/main/resources/db/migration/V2__mvp_evolution.sql`
   - `src/main/resources/db/migration/V3__trip_plan_and_reports.sql`
+  - `src/main/resources/db/migration/V4__catalog_import.sql`
 - **Desenvolvimento (`dev`):** usa `application-dev.properties` (`ddl-auto=update`), seed idempotente de categorias, 3 usuários demo (`admin@rotacultural.com`, `nativo@rotacultural.com`, `usuario@rotacultural.com` com senha definida localmente em `APP_SEED_DEMO_PASSWORD` (sem a variável, as contas demo não são criadas)), 15 locais (`12` `APROVADO`, `2` `EM_AVALIACAO`, `1` `REJEITADO`) e avaliações iniciais.
-- **Produção (`prod`):** Flyway registra V1 a V3 uma única vez, valida checksums e interrompe startup em erro. Usa `ddl-auto=validate`, SQL init desativado e nenhum baseline/clean automático. `ProductionSafetyConfig` rejeita filesystem, seed demo, DDL automático e JDBC sem `sslMode=VERIFY_IDENTITY`.
+- **Produção (`prod`):** Flyway registra V1 a V4 uma única vez, valida checksums e interrompe startup em erro. Usa `ddl-auto=validate`, SQL init desativado e nenhum baseline/clean automático. `ProductionSafetyConfig` rejeita filesystem, seed demo, DDL automático e JDBC sem `sslMode=VERIFY_IDENTITY`.
 - Antes do primeiro deploy, aplicar migrações com `deploy/DatabaseSetup.java migrate` e credenciais administrativas apenas no ambiente do processo. O mesmo utilitário (`provision-user`) cria `rc_app` com SELECT/INSERT/UPDATE/DELETE no schema; não redefine senha existente. Schema preexistente sem histórico exige auditoria e adoção manual, nunca baseline automático.
 
 ---
@@ -103,6 +105,30 @@ cp .env.example .env
 - **Controle de acesso na leitura (`MediaController`):**
   - fotos de locais `APROVADO` são servidas publicamente via `GET /uploads/places/{placeId}/{filename}`;
   - fotos de locais `EM_AVALIACAO` ou `REJEITADO` exigem assinatura HMAC temporária na resposta da API ou autenticação do criador/`ADMIN` (`403 Forbidden` para anônimos sem assinatura).
+
+---
+
+## Catálogo automático
+
+O importador usa Wikidata, Wikipédia em português, Wikimedia Commons e OpenStreetMap. Os locais e as fotos trazem os créditos e as licenças nas respostas da API. As fotos do Commons são servidas pela Wikimedia. O catálogo exclui hotéis.
+
+| Variável de ambiente | Uso |
+| --- | --- |
+| `CATALOG_SYNC_TOKEN` | Credencial opcional para `X-Catalog-Sync-Token`, com pelo menos 32 caracteres. Vazio desativa essa forma de acesso. JWT de ADMIN também dá acesso. |
+| `CATALOG_USER_AGENT` | Defina um identificador com contato, como um e-mail da operação. A Wikimedia pode responder com HTTP 429 e pedir uma espera de cerca de 50 segundos se faltar contato. |
+| `CATALOG_MAX_PER_CITY` | Quantidade máxima de candidatos por cidade. Padrão `30`. |
+| `CATALOG_IMPORT_WITHOUT_PHOTO` | Padrão `false`. Com `true`, novos locais sem foto válida entram como `EM_AVALIACAO`. |
+| `CATALOG_OSM_ENRICHMENT` | Usa o Overpass para complementar endereço, horário e outros campos. Padrão `true`. |
+
+As demais propriedades `catalog.*` estão em `application.properties`. O limite `catalog.max-api-calls-per-run` inclui retentativas e, quando esgotado, pausa no checkpoint da cidade. Aumente o limite para retomar a mesma execução.
+
+Use `POST /catalog/sync/runs?dryRun=true` para simular ou `dryRun=false` para importar. Processe uma cidade por chamada a `POST /catalog/sync/runs/{id}/step` até `done: true`. Consulte o histórico em `GET /catalog/sync/runs` e o relatório em `GET /catalog/sync/runs/{id}`. Ao retomar, confira o `dryRun` da execução retornada.
+
+```sh
+java -jar target/rc-service-0.0.1-SNAPSHOT.jar --spring.main.web-application-type=none --catalog.import.run=true --catalog.import.dry-run=true --catalog.import.cities=Salvador,Paraty
+```
+
+No GitHub Actions, defina as variáveis `ENABLE_CATALOG_SYNC=true` e `CATALOG_API_URL`, além do secret `CATALOG_SYNC_TOKEN` com o mesmo valor do backend. O agendamento importa às segundas-feiras às 06:00 UTC. A execução manual começa com a opção de simulação marcada.
 
 ---
 

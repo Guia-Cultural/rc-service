@@ -14,6 +14,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
@@ -43,7 +44,8 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            JwtAuthenticationConverter jwtConverter
+            JwtAuthenticationConverter jwtConverter,
+            @Value("${catalog.sync.token:}") String catalogSyncToken
     ) throws Exception {
 
         http
@@ -57,6 +59,7 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers("/catalog/sync/**").hasAnyRole("ADMIN", "CATALOG_SYNC")
 
                         // Rotas específicas com restrição antes dos wildcards públicos
                         .requestMatchers(HttpMethod.GET, "/places/my").hasRole("NATIVO")
@@ -132,6 +135,7 @@ public class SecurityConfig {
                         .anyRequest().denyAll()
                 )
 
+                .addFilterAfter(new CatalogSyncTokenFilter(catalogSyncToken), BearerTokenAuthenticationFilter.class)
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt
                                 .jwtAuthenticationConverter(jwtConverter)
@@ -157,6 +161,9 @@ public class SecurityConfig {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        CorsConfiguration catalog = new CorsConfiguration(configuration);
+        catalog.addAllowedHeader("X-Catalog-Sync-Token");
+        source.registerCorsConfiguration("/catalog/sync/**", catalog);
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }
