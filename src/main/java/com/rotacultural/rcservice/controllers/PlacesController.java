@@ -1,6 +1,7 @@
 package com.rotacultural.rcservice.controllers;
 
 import com.rotacultural.rcservice.dtos.places.LocReq;
+import com.rotacultural.rcservice.dtos.places.PlaceImageResp;
 import com.rotacultural.rcservice.dtos.places.PlaceStatusReq;
 import com.rotacultural.rcservice.entities.enums.Price;
 import com.rotacultural.rcservice.entities.enums.Status;
@@ -104,7 +105,7 @@ public class PlacesController {
     @PostMapping(value = "/{id}/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> uploadImages(
             @PathVariable Long id,
-            @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(value = "files", required = false) List<MultipartFile> files,
             @RequestParam(defaultValue = "false") boolean cover
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
@@ -114,6 +115,11 @@ public class PlacesController {
     @GetMapping("/{id}/images")
     public ResponseEntity<?> listImages(@PathVariable Long id) {
         return ResponseEntity.ok(placesService.listImages(id));
+    }
+
+    @PatchMapping("/{placeId}/images/{imageId}/cover")
+    public List<PlaceImageResp> updateCover(@PathVariable Long placeId, @PathVariable Long imageId) {
+        return placesService.updateCover(placeId, imageId);
     }
 
     @DeleteMapping("/{placeId}/images/{imageId}")

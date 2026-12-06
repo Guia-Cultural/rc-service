@@ -2,18 +2,24 @@ package com.rotacultural.rcservice.repositories;
 
 import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.enums.Status;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PlacesRepository extends JpaRepository<Places, Long>, JpaSpecificationExecutor<Places> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Places> findForUpdateByIdLoc(Long idLoc);
+
     @Override
     @EntityGraph(attributePaths = {"category", "createBy"})
     Page<Places> findAll(Specification<Places> spec, Pageable pageable);

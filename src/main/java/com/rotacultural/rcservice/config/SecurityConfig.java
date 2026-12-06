@@ -110,6 +110,7 @@ public class SecurityConfig {
                         // NATIVO (e ADMIN pela hierarquia) - Cadastro, edição e imagens dos próprios locais
                         .requestMatchers(HttpMethod.POST, "/places", "/places/*/images").hasRole("NATIVO")
                         .requestMatchers(HttpMethod.PUT, "/places/*").hasRole("NATIVO")
+                        .requestMatchers(HttpMethod.PATCH, "/places/*/images/*/cover").hasRole("NATIVO")
                         .requestMatchers(HttpMethod.DELETE, "/places/*", "/places/*/images/*").hasRole("NATIVO")
 
                         // USUARIO (e NATIVO/ADMIN pela hierarquia) - Recursos pessoais (com checagem de propriedade no service)
