@@ -80,8 +80,9 @@ cp .env.example .env
 - Scripts SQL compatíveis com **MySQL 8.0**:
   - `src/main/resources/db/migration/V1__baseline_schema.sql`
   - `src/main/resources/db/migration/V2__mvp_evolution.sql`
+  - `src/main/resources/db/migration/V3__trip_plan_and_reports.sql`
 - **Desenvolvimento (`dev`):** usa `application-dev.properties` (`ddl-auto=update`), seed idempotente de categorias, 3 usuários demo (`admin@rotacultural.com`, `nativo@rotacultural.com`, `usuario@rotacultural.com`, senha `Senha@123`), 15 locais (`12` `APROVADO`, `2` `EM_AVALIACAO`, `1` `REJEITADO`) e avaliações iniciais.
-- **Produção (`prod`):** Flyway registra V1/V2 uma única vez, valida checksums e interrompe startup em erro; `ddl-auto=validate`, SQL init desativado e nenhum baseline/clean automático. `ProductionSafetyConfig` rejeita filesystem, seed demo, DDL automático e JDBC sem `sslMode=VERIFY_IDENTITY`.
+- **Produção (`prod`):** Flyway registra V1 a V3 uma única vez, valida checksums e interrompe startup em erro. Usa `ddl-auto=validate`, SQL init desativado e nenhum baseline/clean automático. `ProductionSafetyConfig` rejeita filesystem, seed demo, DDL automático e JDBC sem `sslMode=VERIFY_IDENTITY`.
 - Antes do primeiro deploy, aplicar migrações com `deploy/DatabaseSetup.java migrate` e credenciais administrativas apenas no ambiente do processo. O mesmo utilitário (`provision-user`) cria `rc_app` com SELECT/INSERT/UPDATE/DELETE no schema; não redefine senha existente. Schema preexistente sem histórico exige auditoria e adoção manual, nunca baseline automático.
 
 ---
@@ -188,9 +189,17 @@ Hierarquia configurada no `SecurityConfig`: **`ADMIN > NATIVO > USUARIO`** (+ ac
 | **Favoritos** | `POST /favorites`, `GET /favorites/me`, `DELETE /favorites/place/{locId}` |
 | **Avaliações** | `GET /feedbacks/place/{locId}`, `POST /feedbacks`, `PUT /feedbacks/{id}`, `DELETE /feedbacks/{id}` |
 
+### Planejamento de viagens, avaliações e denúncias
+
+- `POST /trip` (201) e `PUT /trip/{id}` (200, dono ou ADMIN) aceitam os campos opcionais `state`, `groupType`, `pace`, `budgetProfile`, `stayType`, `stayOption`, `meals`, `foodPreferences`, `transports`, `costLodging`, `costFood`, `costTickets` e `costTransport`. As respostas de viagem incluem esses campos. Os quatro custos e `budget` são totais por pessoa para a viagem inteira.
+- `GET /feedbacks/me` (USUARIO+, 200) lista as avaliações da própria conta, da mais recente à mais antiga.
+- `POST /reports` (USUARIO+, 201) recebe `locId`, `reason` e `details` opcional. Local inexistente retorna 404, local sem aprovação retorna 400 e denúncia aberta duplicada retorna 409.
+- `GET /reports/me` (USUARIO+, 200) lista as denúncias da própria conta. `GET /reports` (ADMIN, 200) lista a fila e aceita o filtro opcional `status` com `ABERTA`, `RESOLVIDA` ou `DESCARTADA`.
+- `PATCH /reports/{id}` (ADMIN, 200) recebe `status` com `RESOLVIDA` ou `DESCARTADA` e `adminNote` opcional. A resposta inclui `dateResolved`.
+
 ---
 
 ## Status do MVP
 
-- **Concluído no código:** Auth JWT/BCrypt, permissões e propriedade, perfis dev/prod seguros, Flyway V1/V2 + validate, Blob privado/URLs assinadas, locais, viagens, preferências, recomendações determinísticas, roteiros, favoritos e avaliações. Suíte completa: 12/12.
+- **Concluído no código:** Auth JWT/BCrypt, permissões e propriedade, perfis dev/prod seguros, Flyway V1 a V3 com validação de esquema, Blob privado/URLs assinadas, locais, planejamento de viagens, preferências, recomendações determinísticas, roteiros, favoritos, avaliações e denúncias.
 - **Publicado:** Azure Students, `chilecentral`, imagem por digest e identidade `id-rc-service` atribuída pelo usuário (compatível com o ambiente Express). Scripts versionados em `deploy/`; estado e evidências em `docs/MVP_PROGRESS.md`.
