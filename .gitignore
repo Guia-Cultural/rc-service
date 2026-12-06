@@ -51,3 +51,5 @@ Thumbs.db
 
 # Estado local de ferramentas de agentes (nunca versionar)
 .omc/
+# Arquivos de agentes de IA ficam fora do repositório
+.agents/
