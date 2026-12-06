@@ -49,7 +49,7 @@ class MediaWikiClient {
         for (int from = 0; from < requested.size(); from += 50) {
             List<String> batch = requested.subList(from, Math.min(from + 50, requested.size()));
             Map<String, JsonNode> pages = query(properties.getCommonsApiUrl(), batch,
-                    Map.of("prop", "imageinfo", "iiprop", "url|extmetadata|mime", "iiurlwidth", "1280"),
+                    Map.of("prop", "imageinfo", "iiprop", "url|size|extmetadata|mime", "iiurlwidth", "1280"),
                     countApiCall);
             for (String title : batch) {
                 JsonNode page = pages.get(title);
@@ -57,7 +57,8 @@ class MediaWikiClient {
                 CatalogSource.Photo photo = info == null || info.isMissingNode()
                         ? new CatalogSource.Photo(title, null, null, null, null, null, null)
                         : new CatalogSource.Photo(page.path("title").asString(title),
-                                info.path("thumburl").asString(null), info.path("mime").asString(null),
+                                CatalogText.thumbnail(info.path("thumburl").asString(null), info.path("width").asInt(0)),
+                                info.path("mime").asString(null),
                                 info.path("descriptionurl").asString(null), metadata(info, "Artist"),
                                 metadata(info, "LicenseShortName"), metadata(info, "LicenseUrl"));
                 photos.put(title.substring("File:".length()), photo);

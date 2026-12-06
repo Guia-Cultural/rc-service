@@ -59,6 +59,19 @@ class CatalogMappingTests {
     }
 
     @Test
+    void alwaysStoresACommonsThumbnailWithoutTrackingParameters() {
+        assertThat(CatalogText.thumbnail(
+                "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8c/A.jpg/1280px-A.jpg?utm_source=x", 4000))
+                .isEqualTo("https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8c/A.jpg/1280px-A.jpg");
+        assertThat(CatalogText.thumbnail(
+                "https://upload.wikimedia.org/wikipedia/commons/7/79/Forte.jpg?utm_source=x", 1024))
+                .isEqualTo("https://thumb.wikimedia.org/wikipedia/commons/thumb/7/79/Forte.jpg/960px-Forte.jpg");
+        assertThat(CatalogText.thumbnail("https://upload.wikimedia.org/wikipedia/commons/7/79/Mini.jpg", 300))
+                .isNull();
+        assertThat(CatalogText.thumbnail("https://example.org/a.jpg", 2000)).isNull();
+    }
+
+    @Test
     void removesAccentsAndPunctuationFromNames() {
         assertThat(CatalogText.normalizeName("  MUSEU, de São-Paulo!  ")).isEqualTo("museu de saopaulo");
         assertThat(CatalogText.normalizeName("Pôrto  Alegre")).isEqualTo("porto alegre");

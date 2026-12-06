@@ -16,7 +16,9 @@ final class CatalogText {
     private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
     // O Commons entrega miniaturas por thumb.wikimedia.org; arquivos pequenos seguem em upload.wikimedia.org.
-    private static final Set<String> IMAGE_HOSTS = Set.of("upload.wikimedia.org", "thumb.wikimedia.org");
+    // Larguras padrão de miniatura do Commons (abaixo de 330 px a foto é pequena demais para a galeria).
+    private static final int[] THUMB_WIDTHS = {960, 500, 330};
+    private static final Set<String> IMAGE_HOSTS =Set.of("upload.wikimedia.org", "thumb.wikimedia.org");
     private static final Pattern LICENSE = Pattern.compile(
             "(?:CC0|CC BY(?:-SA)?)(?: \\d+(?:\\.\\d+)?(?: [\\p{L} ]+)?)?"
                     + "|Public domain(?: Mark(?: 1\\.0)?| \\([^)]*\\))?|PD(?:M|[- ][\\p{L}\\d ()-]+)?",
@@ -82,6 +84,33 @@ final class CatalogText {
         String text = value.strip();
         int firstLength = Character.charCount(text.codePointAt(0));
         return text.substring(0, firstLength).toUpperCase(PT_BR) + text.substring(firstLength);
+    }
+
+    /**
+     * Devolve sempre uma miniatura do Commons, sem parâmetros de rastreio. Quando o original é mais estreito
+     * que a largura pedida, a API devolve o próprio original (upload.wikimedia.org), que a Wikimedia limita
+     * para hotlink; nesse caso monta a miniatura na maior largura padrão menor que o original.
+     */
+    static String thumbnail(String thumbUrl, int originalWidth) {
+        if (thumbUrl == null) {
+            return null;
+        }
+        String clean = thumbUrl.indexOf('?') < 0 ? thumbUrl : thumbUrl.substring(0, thumbUrl.indexOf('?'));
+        if (clean.contains("/wikipedia/commons/thumb/")) {
+            return clean;
+        }
+        String prefix = "https://upload.wikimedia.org/wikipedia/commons/";
+        if (!clean.startsWith(prefix)) {
+            return null;
+        }
+        String path = clean.substring(prefix.length());
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        for (int width : THUMB_WIDTHS) {
+            if (width < originalWidth) {
+                return "https://thumb.wikimedia.org/wikipedia/commons/thumb/" + path + "/" + width + "px-" + name;
+            }
+        }
+        return null;
     }
 
     static String limited(String value, int limit) {
