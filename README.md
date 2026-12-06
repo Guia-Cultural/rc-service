@@ -61,7 +61,8 @@ cp .env.example .env
 | `UPLOAD_DIR` | Diretório físico para uploads locais | `./uploads` |
 | `AZURE_STORAGE_ACCOUNT_NAME` | Nome da Storage Account no Azure | Obrigatório quando `APP_STORAGE_PROVIDER=azure` |
 | `AZURE_STORAGE_CONTAINER_NAME` | Container privado do Blob | `places-media` |
-| `APP_BOOTSTRAP_ADMIN_EMAIL` / `PASSWORD` | Opcional para criar ADMIN inicial em `prod` | Vazio por padrão (nunca semeia `Senha@123` em `prod`) |
+| `APP_BOOTSTRAP_ADMIN_EMAIL` / `PASSWORD` | Opcional para criar ADMIN inicial em `prod` | Vazio por padrão (nunca semeia contas demo em `prod`) |
+| `APP_SEED_DEMO_PASSWORD` | Senha das contas demo locais (somente `dev`) | Vazio por padrão: sem ela, nenhuma conta demo é criada; nunca usada em `prod` |
 
 ### Autenticação JWT (`JwtConfig`, `AuthService`, `AuthController`)
 
@@ -81,7 +82,7 @@ cp .env.example .env
   - `src/main/resources/db/migration/V1__baseline_schema.sql`
   - `src/main/resources/db/migration/V2__mvp_evolution.sql`
   - `src/main/resources/db/migration/V3__trip_plan_and_reports.sql`
-- **Desenvolvimento (`dev`):** usa `application-dev.properties` (`ddl-auto=update`), seed idempotente de categorias, 3 usuários demo (`admin@rotacultural.com`, `nativo@rotacultural.com`, `usuario@rotacultural.com`, senha `Senha@123`), 15 locais (`12` `APROVADO`, `2` `EM_AVALIACAO`, `1` `REJEITADO`) e avaliações iniciais.
+- **Desenvolvimento (`dev`):** usa `application-dev.properties` (`ddl-auto=update`), seed idempotente de categorias, 3 usuários demo (`admin@rotacultural.com`, `nativo@rotacultural.com`, `usuario@rotacultural.com` com senha definida localmente em `APP_SEED_DEMO_PASSWORD` (sem a variável, as contas demo não são criadas)), 15 locais (`12` `APROVADO`, `2` `EM_AVALIACAO`, `1` `REJEITADO`) e avaliações iniciais.
 - **Produção (`prod`):** Flyway registra V1 a V3 uma única vez, valida checksums e interrompe startup em erro. Usa `ddl-auto=validate`, SQL init desativado e nenhum baseline/clean automático. `ProductionSafetyConfig` rejeita filesystem, seed demo, DDL automático e JDBC sem `sslMode=VERIFY_IDENTITY`.
 - Antes do primeiro deploy, aplicar migrações com `deploy/DatabaseSetup.java migrate` e credenciais administrativas apenas no ambiente do processo. O mesmo utilitário (`provision-user`) cria `rc_app` com SELECT/INSERT/UPDATE/DELETE no schema; não redefine senha existente. Schema preexistente sem histórico exige auditoria e adoção manual, nunca baseline automático.
 

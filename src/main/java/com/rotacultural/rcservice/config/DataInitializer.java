@@ -1,5 +1,7 @@
 package com.rotacultural.rcservice.config;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.rotacultural.rcservice.entities.Categories;
 import com.rotacultural.rcservice.entities.Feedbacks;
 import com.rotacultural.rcservice.entities.Places;
@@ -24,6 +26,8 @@ import java.util.Map;
 @Component
 public class DataInitializer implements CommandLineRunner {
 
+    private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
+
     private final UsersRepository usersRepository;
     private final CategoriesRepository categoriesRepository;
     private final PlacesRepository placesRepository;
@@ -32,6 +36,9 @@ public class DataInitializer implements CommandLineRunner {
 
     @Value("${app.seed.demo-users:false}")
     private boolean seedDemoUsers;
+
+    @Value("${app.seed.demo-password:}")
+    private String demoPassword;
 
     @Value("${app.seed.demo-places:false}")
     private boolean seedDemoPlaces;
@@ -89,10 +96,16 @@ public class DataInitializer implements CommandLineRunner {
             return;
         }
 
+        // A senha das contas demo vem do ambiente local (APP_SEED_DEMO_PASSWORD), nunca do código.
+        if (demoPassword == null || demoPassword.isBlank()) {
+            log.warn("APP_SEED_DEMO_PASSWORD não definido: contas e locais demo não foram criados.");
+            return;
+        }
+
         Users admin = ensureUser(
                 "Administrador Rota Cultural",
                 "admin@rotacultural.com",
-                "Senha@123",
+                demoPassword,
                 "01310-100",
                 Role.ADMIN,
                 "Equipe de curadoria e moderação cultural do Rota Cultural."
@@ -100,7 +113,7 @@ public class DataInitializer implements CommandLineRunner {
         Users nativo = ensureUser(
                 "Mariana Nativa",
                 "nativo@rotacultural.com",
-                "Senha@123",
+                demoPassword,
                 "23970-000",
                 Role.NATIVO,
                 "Moradora local apaixonada por história, museus e roteiros autênticos."
@@ -108,7 +121,7 @@ public class DataInitializer implements CommandLineRunner {
         Users usuario = ensureUser(
                 "Rafael Viajante",
                 "usuario@rotacultural.com",
-                "Senha@123",
+                demoPassword,
                 "04094-050",
                 Role.USUARIO,
                 "Viajante explorando experiências culturais pelo Brasil."
