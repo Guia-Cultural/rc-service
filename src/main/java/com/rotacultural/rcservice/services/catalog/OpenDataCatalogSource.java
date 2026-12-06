@@ -71,13 +71,28 @@ public class OpenDataCatalogSource implements CatalogSource {
         return new CityResult(candidates, rejected, warning);
     }
 
+    /**
+     * Seleciona primeiro os itens que têm imagem no Wikidata: sem foto o local não é importado por padrão,
+     * então escolher itens sem imagem desperdiçaria as vagas da cidade. Itens sem imagem só completam a
+     * seleção quando a política permite importar sem foto.
+     */
     private List<WikidataClient.Item> select(List<WikidataClient.Item> items) {
+        List<WikidataClient.Item> withPhoto = items.stream().filter(item -> !item.photos().isEmpty()).toList();
+        List<WikidataClient.Item> result = new ArrayList<>(roundRobin(withPhoto, properties.getMaxPerCity()));
+        if (properties.isImportWithoutPhoto() && result.size() < properties.getMaxPerCity()) {
+            List<WikidataClient.Item> withoutPhoto = items.stream().filter(item -> item.photos().isEmpty()).toList();
+            result.addAll(roundRobin(withoutPhoto, properties.getMaxPerCity() - result.size()));
+        }
+        return result;
+    }
+
+    private static List<WikidataClient.Item> roundRobin(List<WikidataClient.Item> items, int max) {
         Map<CatalogCategory, ArrayDeque<WikidataClient.Item>> categories = new EnumMap<>(CatalogCategory.class);
         items.stream().sorted(Comparator.comparingInt(WikidataClient.Item::sitelinks).reversed()
                         .thenComparing(WikidataClient.Item::qid))
                 .forEach(item -> categories.computeIfAbsent(item.category(), ignored -> new ArrayDeque<>()).add(item));
 
-        int limit = Math.min(properties.getMaxPerCity(), items.size());
+        int limit = Math.min(max, items.size());
         List<WikidataClient.Item> result = new ArrayList<>();
         while (result.size() < limit) {
             for (var queue : categories.values()) {
