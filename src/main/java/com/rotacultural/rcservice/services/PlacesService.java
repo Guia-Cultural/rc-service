@@ -16,6 +16,7 @@ import com.rotacultural.rcservice.repositories.FavoritesRepository;
 import com.rotacultural.rcservice.repositories.FeedbacksRepository;
 import com.rotacultural.rcservice.repositories.ItineraryRepository;
 import com.rotacultural.rcservice.repositories.PlaceImageRepository;
+import com.rotacultural.rcservice.repositories.PlaceReportsRepository;
 import com.rotacultural.rcservice.repositories.PlacesRepository;
 import com.rotacultural.rcservice.services.storage.ImageFileValidator;
 import com.rotacultural.rcservice.services.storage.MediaAccessService;
@@ -57,6 +58,7 @@ public class PlacesService {
     private final CategoriesRepository categoriesRepository;
     private final PlaceImageRepository placeImageRepository;
     private final FeedbacksRepository feedbacksRepository;
+    private final PlaceReportsRepository reportsRepository;
     private final FavoritesRepository favoritesRepository;
     private final ItineraryRepository itineraryRepository;
     private final AuthService authService;
@@ -68,6 +70,7 @@ public class PlacesService {
             CategoriesRepository categoriesRepository,
             PlaceImageRepository placeImageRepository,
             FeedbacksRepository feedbacksRepository,
+            PlaceReportsRepository reportsRepository,
             FavoritesRepository favoritesRepository,
             ItineraryRepository itineraryRepository,
             AuthService authService,
@@ -78,6 +81,7 @@ public class PlacesService {
         this.categoriesRepository = categoriesRepository;
         this.placeImageRepository = placeImageRepository;
         this.feedbacksRepository = feedbacksRepository;
+        this.reportsRepository = reportsRepository;
         this.favoritesRepository = favoritesRepository;
         this.itineraryRepository = itineraryRepository;
         this.authService = authService;
@@ -241,6 +245,7 @@ public class PlacesService {
 
         favoritesRepository.deleteByPlace_IdLoc(id);
         feedbacksRepository.deleteByPlaces_IdLoc(id);
+        reportsRepository.deleteByPlace_IdLoc(id);
         itineraryRepository.deleteByLocale_IdLoc(id);
         placeImageRepository.deleteByPlace_IdLoc(id);
         placesRepository.delete(place);

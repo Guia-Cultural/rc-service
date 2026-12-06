@@ -58,9 +58,10 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
-                        // Rotas específicas de locais com restrição antes dos wildcards públicos
+                        // Rotas específicas com restrição antes dos wildcards públicos
                         .requestMatchers(HttpMethod.GET, "/places/my").hasRole("NATIVO")
                         .requestMatchers(HttpMethod.GET, "/places/admin").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/feedbacks/me").hasRole("USUARIO")
 
                         // Consultas e ações administrativas globais
                         .requestMatchers(
@@ -70,10 +71,12 @@ public class SecurityConfig {
                                 "/user/cep/**",
                                 "/trip",
                                 "/favorites",
+                                "/reports",
                                 "/preferences",
                                 "/itineraries"
                         ).hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PATCH, "/user/*/role").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/reports/*").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/user/*/role").hasRole("ADMIN")
 
                         // Rotas públicas - VISITANTE
@@ -115,6 +118,8 @@ public class SecurityConfig {
 
                         // USUARIO (e NATIVO/ADMIN pela hierarquia) - Recursos pessoais (com checagem de propriedade no service)
                         .requestMatchers("/feedbacks", "/feedbacks/**").hasRole("USUARIO")
+                        .requestMatchers(HttpMethod.POST, "/reports").hasRole("USUARIO")
+                        .requestMatchers(HttpMethod.GET, "/reports/me").hasRole("USUARIO")
                         .requestMatchers(
                                 "/user/**",
                                 "/trip", "/trip/**",
