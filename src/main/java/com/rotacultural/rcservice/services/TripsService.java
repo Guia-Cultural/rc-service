@@ -61,10 +61,7 @@ public class TripsService {
 
         Trips trip = new Trips();
         trip.setUser(usuario);
-        trip.setDestination(req.getDestination().trim());
-        trip.setStartDate(req.getStartDate());
-        trip.setEndDate(req.getEndDate());
-        trip.setBudget(req.getBudget());
+        applyTripDetails(trip, req);
 
         Trips savedTrip = tripsRepository.save(trip);
         saveCategoriesIfProvided(savedTrip, req.getCategoryIds());
@@ -108,10 +105,7 @@ public class TripsService {
 
         authService.requireOwnerOrAdmin(trip.getUser().getIdUser());
 
-        trip.setDestination(req.getDestination().trim());
-        trip.setStartDate(req.getStartDate());
-        trip.setEndDate(req.getEndDate());
-        trip.setBudget(req.getBudget());
+        applyTripDetails(trip, req);
 
         Trips savedTrip = tripsRepository.save(trip);
 
@@ -133,6 +127,52 @@ public class TripsService {
         preferencesRepository.deleteByTrips_IdTrip(id);
         itineraryRepository.deleteByTrip_IdTrip(id);
         tripsRepository.delete(trip);
+    }
+
+    private void applyTripDetails(Trips trip, TripReq req) {
+        validateOption(req.getState(), TripPlanOptions.STATES, "UF");
+        validateOption(req.getGroupType(), TripPlanOptions.GROUP_TYPES, "Tipo de grupo");
+        validateOption(req.getPace(), TripPlanOptions.PACES, "Ritmo");
+        validateOption(req.getBudgetProfile(), TripPlanOptions.BUDGET_PROFILES, "Perfil de orçamento");
+        validateOption(req.getStayType(), TripPlanOptions.STAY_TYPES, "Tipo de hospedagem");
+
+        trip.setDestination(req.getDestination().trim());
+        trip.setStartDate(req.getStartDate());
+        trip.setEndDate(req.getEndDate());
+        trip.setBudget(req.getBudget());
+        trip.setState(req.getState());
+        trip.setGroupType(req.getGroupType());
+        trip.setPace(req.getPace());
+        trip.setBudgetProfile(req.getBudgetProfile());
+        trip.setStayType(req.getStayType());
+        trip.setStayOption(req.getStayOption());
+        trip.setMeals(serializeOptions(req.getMeals(), TripPlanOptions.MEALS, "Refeição"));
+        trip.setFoodPreferences(serializeOptions(req.getFoodPreferences(), TripPlanOptions.FOOD_PREFERENCES, "Preferência alimentar"));
+        trip.setTransports(serializeOptions(req.getTransports(), TripPlanOptions.TRANSPORTS, "Transporte"));
+        trip.setCostLodging(req.getCostLodging());
+        trip.setCostFood(req.getCostFood());
+        trip.setCostTickets(req.getCostTickets());
+        trip.setCostTransport(req.getCostTransport());
+    }
+
+    private void validateOption(String value, Set<String> allowed, String field) {
+        if (value != null && !allowed.contains(value)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opção inválida em " + field);
+        }
+    }
+
+    private String serializeOptions(List<String> values, Set<String> allowed, String field) {
+        if (values == null) {
+            return null;
+        }
+        Set<String> selected = new LinkedHashSet<>();
+        for (String value : values) {
+            if (value == null || !allowed.contains(value)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opção inválida em " + field);
+            }
+            selected.add(value);
+        }
+        return String.join(";", selected);
     }
 
     private void saveCategoriesIfProvided(Trips trip, List<Long> categoryIds) {
@@ -180,14 +220,7 @@ public class TripsService {
     }
 
     private TripResp toResponse(Trips trip) {
-        TripResp response = new TripResp();
-        response.setId(trip.getIdTrip());
-        response.setUserId(trip.getUser().getIdUser());
-        response.setDestination(trip.getDestination());
-        response.setStartDate(trip.getStartDate());
-        response.setEndDate(trip.getEndDate());
-        response.setBudget(trip.getBudget());
-        response.setDateCreate(trip.getDateCreate());
+        TripResp response = new TripResp(trip);
 
         List<PrefResp> prefs = preferencesRepository.findByTrips_IdTrip(trip.getIdTrip())
                 .stream()
