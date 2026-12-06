@@ -63,7 +63,9 @@ class CatalogHttpClient {
                 }
 
                 String body = response.body().toLowerCase(Locale.ROOT);
-                boolean timeout = status == 408 || status == 504
+                // 502/504 do gateway do Wikidata Query Service indicam consulta pesada demais: tratar como
+                // timeout permite dividir a consulta da cidade por categoria.
+                boolean timeout = status == 408 || status == 502 || status == 504
                         || (status >= 500 && (body.contains("timeout") || body.contains("time limit")));
                 failure = new Failure(host + " respondeu HTTP " + status, timeout);
                 if (!timeout && status != 429 && (status < 500 || status >= 600)) {
