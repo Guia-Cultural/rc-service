@@ -18,6 +18,8 @@ public interface FeedbacksRepository extends JpaRepository<Feedbacks, Long> {
 
     List<Feedbacks> findByPlaces_IdLocOrderByDateCreateDesc(Long locId);
 
+    List<Feedbacks> findByUser_IdUserOrderByDateCreateDescIdFeedDesc(Long userId);
+
     @Query("select f.places.idLoc, avg(f.assessment), count(f) from Feedbacks f where f.places.idLoc in :placeIds group by f.places.idLoc")
     List<Object[]> findRatingStatsByPlaceIds(@Param("placeIds") Collection<Long> placeIds);
 
