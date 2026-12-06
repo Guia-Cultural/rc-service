@@ -39,6 +39,26 @@ class CatalogMappingTests {
     }
 
     @Test
+    void acceptsOnlyWikimediaImageHostsAndOpenLicenses() {
+        String page = "https://commons.wikimedia.org/wiki/File:Farol.jpg";
+        CatalogSource.Photo thumb = new CatalogSource.Photo("File:Farol.jpg",
+                "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Farol.jpg/1280px-Farol.jpg",
+                "image/jpeg", page, "Autor", "CC BY-SA 4.0", null);
+        CatalogSource.Photo upload = new CatalogSource.Photo("File:Farol.jpg",
+                "https://upload.wikimedia.org/wikipedia/commons/a/ab/Farol.jpg",
+                "image/jpeg", page, "Autor", "Public domain", null);
+        CatalogSource.Photo otherHost = new CatalogSource.Photo("File:Farol.jpg",
+                "https://example.org/Farol.jpg", "image/jpeg", page, "Autor", "CC0", null);
+        CatalogSource.Photo nonCommercial = new CatalogSource.Photo("File:Farol.jpg",
+                "https://thumb.wikimedia.org/x.jpg", "image/jpeg", page, "Autor", "CC BY-NC 4.0", null);
+
+        assertThat(CatalogText.validPhoto(thumb)).isNotNull();
+        assertThat(CatalogText.validPhoto(upload)).isNotNull();
+        assertThat(CatalogText.validPhoto(otherHost)).isNull();
+        assertThat(CatalogText.validPhoto(nonCommercial)).isNull();
+    }
+
+    @Test
     void removesAccentsAndPunctuationFromNames() {
         assertThat(CatalogText.normalizeName("  MUSEU, de São-Paulo!  ")).isEqualTo("museu de saopaulo");
         assertThat(CatalogText.normalizeName("Pôrto  Alegre")).isEqualTo("porto alegre");

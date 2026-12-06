@@ -15,6 +15,8 @@ final class CatalogText {
     static final String UNKNOWN = "Não informado";
     private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
+    // O Commons entrega miniaturas por thumb.wikimedia.org; arquivos pequenos seguem em upload.wikimedia.org.
+    private static final Set<String> IMAGE_HOSTS = Set.of("upload.wikimedia.org", "thumb.wikimedia.org");
     private static final Pattern LICENSE = Pattern.compile(
             "(?:CC0|CC BY(?:-SA)?)(?: \\d+(?:\\.\\d+)?(?: [\\p{L} ]+)?)?"
                     + "|Public domain(?: Mark(?: 1\\.0)?| \\([^)]*\\))?|PD(?:M|[- ][\\p{L}\\d ()-]+)?",
@@ -109,21 +111,22 @@ final class CatalogText {
         if (mime == null || !IMAGE_TYPES.contains(mime)
                 || license == null || license.length() > 120 || !LICENSE.matcher(license).matches()
                 || RESTRICTED_LICENSE.matcher(license).find()
-                || !httpsUrl(photo.url(), "upload.wikimedia.org", 500)
-                || !httpsUrl(photo.sourceUrl(), "commons.wikimedia.org", 500)) {
+                || !httpsUrl(photo.url(), IMAGE_HOSTS, 500)
+                || !httpsUrl(photo.sourceUrl(), Set.of("commons.wikimedia.org"), 500)) {
             return null;
         }
         return new CatalogSource.Photo(limited(photo.title(), 255), photo.url(), mime, photo.sourceUrl(),
                 plainAuthor(photo.author()), license, limited(photo.licenseUrl(), 300));
     }
 
-    private static boolean httpsUrl(String value, String host, int maxLength) {
+    private static boolean httpsUrl(String value, Set<String> hosts, int maxLength) {
         if (value == null || value.length() > maxLength) {
             return false;
         }
         try {
             URI uri = URI.create(value);
-            return "https".equalsIgnoreCase(uri.getScheme()) && host.equalsIgnoreCase(uri.getHost())
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && hosts.contains(uri.getHost().toLowerCase(Locale.ROOT))
                     && uri.getUserInfo() == null;
         } catch (IllegalArgumentException ex) {
             return false;
