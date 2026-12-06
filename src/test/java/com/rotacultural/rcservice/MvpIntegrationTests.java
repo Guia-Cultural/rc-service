@@ -572,6 +572,29 @@ class MvpIntegrationTests {
     }
 
     @Test
+    void coverImageFromRequestBodyShouldBeIgnored() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        MvcResult upload = uploadPhotos(placeId, nativoToken, 1)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String canonicalUrl = ImageFileValidator.stripQuery(
+                objectMapper.readTree(upload.getResponse().getContentAsString()).get(0).get("url").asText());
+
+        // Tentativa de apontar a capa para uma URL externa pelo PUT do próprio dono
+        String body = placePhotoRequest().replace(
+                "\"status\": \"APROVADO\"",
+                "\"coverImage\": \"https://exemplo.invalid/rastreador.png\"");
+        mockMvc.perform(put("/places/{id}", placeId)
+                        .header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                // Local ainda em avaliação: a resposta traz a URL canônica assinada (?exp=&sig=)
+                .andExpect(jsonPath("$.coverImage").value(org.hamcrest.Matchers.startsWith(canonicalUrl)));
+        assertThat(placesRepository.findById(placeId).orElseThrow().getCoverImage()).isEqualTo(canonicalUrl);
+    }
+
+    @Test
     void tripsValidationFavoritesFeedbacksRecommendationsAndItineraryGenerationShouldWork() throws Exception {
         // Data final anterior à inicial -> 400
         mockMvc.perform(post("/trip")

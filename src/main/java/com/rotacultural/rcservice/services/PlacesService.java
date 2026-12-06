@@ -226,10 +226,18 @@ public class PlacesService {
         Places place = getPlaceForUpdate(id);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
-        List<PlaceImage> images = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(id);
-        for (PlaceImage image : images) {
-            storageService.delete(image.getUrl());
-        }
+        List<String> imageUrls = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(id)
+                .stream()
+                .map(PlaceImage::getUrl)
+                .toList();
+        // Os arquivos só são apagados depois do commit: se a exclusão no banco falhar,
+        // os registros continuam apontando para fotos que ainda existem.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                imageUrls.forEach(storageService::delete);
+            }
+        });
 
         favoritesRepository.deleteByPlace_IdLoc(id);
         feedbacksRepository.deleteByPlaces_IdLoc(id);
@@ -467,9 +475,9 @@ public class PlacesService {
         place.setBusinessHours(req.getBusinessHours().trim());
         place.setPrice(req.getPrice());
         place.setEstimatedCost(req.getEstimatedCost());
-        if (req.getCoverImage() != null && !req.getCoverImage().isBlank()) {
-            place.setCoverImage(ImageFileValidator.stripQuery(req.getCoverImage().trim()));
-        }
+        // A capa NÃO vem do corpo da requisição: ela só muda pelo upload de fotos
+        // ou por PATCH /places/{id}/images/{imageId}/cover, garantindo que aponte
+        // sempre para uma foto real deste local (sem URLs externas ou de outro local).
         place.setOfficialWebsite(trimToNull(req.getOfficialWebsite()));
         place.setTicketLink(trimToNull(req.getTicketLink()));
         place.setContact(trimToNull(req.getContact()));
