@@ -20,7 +20,8 @@ import java.util.List;
         uniqueConstraints = @UniqueConstraint(name = "uk_places_source_external", columnNames = {"source", "external_id"}),
         indexes = {
                 @Index(name = "idx_places_wikidata", columnList = "wikidata_id"),
-                @Index(name = "idx_places_city_state", columnList = "city, state")
+                @Index(name = "idx_places_city_state", columnList = "city, state"),
+                @Index(name = "idx_places_status_date_create", columnList = "status, date_create")
         })
 @Getter
 @Setter

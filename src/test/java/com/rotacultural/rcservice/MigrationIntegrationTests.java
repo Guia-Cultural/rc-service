@@ -18,7 +18,7 @@ class MigrationIntegrationTests {
     @Test
     void mysqlMigrationsShouldValidateHibernateAndPreserveDataOnRestart() {
         // O contexto só inicia se o schema SQL for compatível com todas as entidades.
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("5");
         assertThat(jdbc.queryForList("""
                 SELECT CONSTRAINT_NAME
                 FROM information_schema.REFERENTIAL_CONSTRAINTS
