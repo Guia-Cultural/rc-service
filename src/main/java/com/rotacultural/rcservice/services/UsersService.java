@@ -4,6 +4,7 @@ import com.rotacultural.rcservice.dtos.trips.TripResp;
 import com.rotacultural.rcservice.dtos.users.UserReq;
 import com.rotacultural.rcservice.dtos.users.UserResp;
 import com.rotacultural.rcservice.dtos.users.UserRespTrip;
+import com.rotacultural.rcservice.dtos.users.PasswordChangeReq;
 import com.rotacultural.rcservice.dtos.users.UserUpdateReq;
 import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.Trips;
@@ -149,6 +150,21 @@ public class UsersService {
         user.setBio(req.getBio());
 
         return toResponse(usersRepository.save(user));
+    }
+
+    /** Troca a senha do próprio usuário logado; exige a senha atual. */
+    public void changeOwnPassword(PasswordChangeReq req) {
+        Users user = authService.getCurrentUser();
+
+        if (!passwordEncoder.matches(req.getCurrentPassword(), user.getPassword())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Senha atual incorreta");
+        }
+        if (req.getCurrentPassword().equals(req.getNewPassword())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A nova senha deve ser diferente da atual");
+        }
+
+        user.setPassword(passwordEncoder.encode(req.getNewPassword()));
+        usersRepository.save(user);
     }
 
     public UserResp updateRole(long id, Role newRole) {

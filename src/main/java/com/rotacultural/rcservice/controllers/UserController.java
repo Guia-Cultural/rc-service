@@ -1,5 +1,6 @@
 package com.rotacultural.rcservice.controllers;
 
+import com.rotacultural.rcservice.dtos.users.PasswordChangeReq;
 import com.rotacultural.rcservice.dtos.users.RoleUpdateReq;
 import com.rotacultural.rcservice.dtos.users.UserReq;
 import com.rotacultural.rcservice.dtos.users.UserUpdateReq;
@@ -45,6 +46,12 @@ public class UserController {
             @RequestBody @Valid UserUpdateReq userReq
     ) {
         return ResponseEntity.ok(usersService.update(id, userReq));
+    }
+
+    @PatchMapping("/me/password")
+    public ResponseEntity<?> changeOwnPassword(@RequestBody @Valid PasswordChangeReq req) {
+        usersService.changeOwnPassword(req);
+        return ResponseEntity.noContent().build();
     }
 
     @PatchMapping("/{id}/role")

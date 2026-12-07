@@ -57,6 +57,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class MvpIntegrationTests {
 
+    // Senha aleatória por execução: as contas demo do teste não usam senha fixa versionada.
+    private static final String DEMO_PASSWORD = "Demo-" + java.util.UUID.randomUUID();
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void demoPassword(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        registry.add("app.seed.demo-password", () -> DEMO_PASSWORD);
+    }
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -83,9 +91,9 @@ class MvpIntegrationTests {
 
     @BeforeEach
     void setup() throws Exception {
-        adminToken = loginAndGetToken("admin@rotacultural.com", "Senha@123");
-        nativoToken = loginAndGetToken("nativo@rotacultural.com", "Senha@123");
-        usuarioToken = loginAndGetToken("usuario@rotacultural.com", "Senha@123");
+        adminToken = loginAndGetToken("admin@rotacultural.com", DEMO_PASSWORD);
+        nativoToken = loginAndGetToken("nativo@rotacultural.com", DEMO_PASSWORD);
+        usuarioToken = loginAndGetToken("usuario@rotacultural.com", DEMO_PASSWORD);
 
         usuarioSeed = usersRepository.findByEmailIgnoreCase("usuario@rotacultural.com").orElseThrow();
         nativoSeed = usersRepository.findByEmailIgnoreCase("nativo@rotacultural.com").orElseThrow();
@@ -103,7 +111,7 @@ class MvpIntegrationTests {
         user.setPassword(usersRepository.findByEmailIgnoreCase("admin@rotacultural.com").orElseThrow().getPassword());
         user.setRole(Role.ADMIN);
         user = usersRepository.save(user);
-        String oldToken = loginAndGetToken(email, "Senha@123");
+        String oldToken = loginAndGetToken(email, DEMO_PASSWORD);
         mockMvc.perform(get("/user").header("Authorization", "Bearer " + oldToken))
                 .andExpect(status().isOk());
         user.setRole(Role.USUARIO);
@@ -1038,4 +1046,37 @@ class MvpIntegrationTests {
                 .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString()).get("token").asText();
     }
+
+    @Test
+    void userShouldChangeOwnPasswordOnlyWithCurrentPassword() throws Exception {
+        String email = "senha.audit." + UUID.randomUUID() + "@example.com";
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Troca Senha\",\"email\":\"" + email + "\",\"password\":\"Original123\"}"))
+                .andExpect(status().isCreated());
+        String token = loginAndGetToken(email, "Original123");
+
+        mockMvc.perform(patch("/user/me/password").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"NovaSenha456\"}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"errada000\",\"newPassword\":\"NovaSenha456\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"curta\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"NovaSenha456\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"Original123\"}"))
+                .andExpect(status().isUnauthorized());
+        assertThat(loginAndGetToken(email, "NovaSenha456")).isNotBlank();
+
+        usersRepository.findByEmailIgnoreCase(email).ifPresent(usersRepository::delete);
+    }
+
 }
