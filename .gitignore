@@ -53,3 +53,4 @@ Thumbs.db
 .omc/
 # Arquivos de agentes de IA ficam fora do repositório
 .agents/
+AGENTS.md
