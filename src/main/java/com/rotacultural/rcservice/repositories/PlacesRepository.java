@@ -43,6 +43,9 @@ public interface PlacesRepository extends JpaRepository<Places, Long>, JpaSpecif
     List<Places> findByStatusOrderByDateCreateDesc(Status status);
 
     @EntityGraph(attributePaths = {"category", "createBy"})
+    List<Places> findByPendingSubmittedAtIsNotNullOrderByPendingSubmittedAtAsc();
+
+    @EntityGraph(attributePaths = {"category", "createBy"})
     List<Places> findByCreateBy_IdUserOrderByDateCreateDesc(Long userId);
 
     @EntityGraph(attributePaths = {"category", "createBy"})

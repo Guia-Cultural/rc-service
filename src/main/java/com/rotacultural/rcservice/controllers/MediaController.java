@@ -4,6 +4,7 @@ import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.Users;
 import com.rotacultural.rcservice.entities.enums.Role;
 import com.rotacultural.rcservice.entities.enums.Status;
+import com.rotacultural.rcservice.repositories.PlaceImageRepository;
 import com.rotacultural.rcservice.repositories.PlacesRepository;
 import com.rotacultural.rcservice.services.AuthService;
 import com.rotacultural.rcservice.services.storage.ImageFileValidator;
@@ -28,17 +29,20 @@ import java.util.Optional;
 public class MediaController {
 
     private final PlacesRepository placesRepository;
+    private final PlaceImageRepository placeImageRepository;
     private final StorageService storageService;
     private final AuthService authService;
     private final MediaAccessService mediaAccessService;
 
     public MediaController(
             PlacesRepository placesRepository,
+            PlaceImageRepository placeImageRepository,
             StorageService storageService,
             AuthService authService,
             MediaAccessService mediaAccessService
     ) {
         this.placesRepository = placesRepository;
+        this.placeImageRepository = placeImageRepository;
         this.storageService = storageService;
         this.authService = authService;
         this.mediaAccessService = mediaAccessService;
@@ -60,7 +64,10 @@ public class MediaController {
 
         String canonicalUrl = ImageFileValidator.UPLOADS_PREFIX + "places/" + placeId + "/" + filename;
 
-        if (place.getStatus() != Status.APROVADO) {
+        // Fotos ainda não publicadas (local em avaliação ou foto aguardando revisão) exigem autorização.
+        boolean restricted = place.getStatus() != Status.APROVADO
+                || placeImageRepository.existsByUrlAndPendingTrue(canonicalUrl);
+        if (restricted) {
             boolean authorizedBySignature = mediaAccessService.isValidSignature(canonicalUrl, exp, sig);
             boolean authorizedByUser = false;
             if (!authorizedBySignature) {
@@ -79,7 +86,7 @@ public class MediaController {
         }
 
         StoredResource resource = storageService.load(canonicalUrl);
-        CacheControl cacheControl = place.getStatus() == Status.APROVADO
+        CacheControl cacheControl = !restricted
                 ? CacheControl.maxAge(Duration.ofHours(1)).cachePublic()
                 : CacheControl.noStore();
 

@@ -22,4 +22,6 @@ public class PlaceImageResp {
     private String author;
     private String license;
     private String licenseUrl;
+    // Foto aguardando revisão do ADMIN (visível só ao dono e ao ADMIN).
+    private boolean pending;
 }

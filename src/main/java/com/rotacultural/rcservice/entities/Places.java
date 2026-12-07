@@ -21,7 +21,8 @@ import java.util.List;
         indexes = {
                 @Index(name = "idx_places_wikidata", columnList = "wikidata_id"),
                 @Index(name = "idx_places_city_state", columnList = "city, state"),
-                @Index(name = "idx_places_status_date_create", columnList = "status, date_create")
+                @Index(name = "idx_places_status_date_create", columnList = "status, date_create"),
+                @Index(name = "idx_places_pending_submitted_at", columnList = "pending_submitted_at")
         })
 @Getter
 @Setter
@@ -138,6 +139,17 @@ public class Places {
     @Column(nullable = false, columnDefinition = "BIT(1)")
     @ColumnDefault("b'0'")
     private boolean syncLocked;
+
+    // Moderação: proposta do dono para um local APROVADO. A versão pública continua nos campos acima.
+    @Column(name = "pending_changes", columnDefinition = "TEXT")
+    private String pendingChanges;
+
+    @Column(name = "pending_submitted_at")
+    private LocalDateTime pendingSubmittedAt;
+
+    @Size(max = 500)
+    @Column(name = "pending_rejection_reason", length = 500)
+    private String pendingRejectionReason;
 
     @OneToMany(mappedBy = "place", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<PlaceImage> images = new ArrayList<>();
