@@ -2,6 +2,7 @@ package com.rotacultural.rcservice.services.catalog;
 
 import com.rotacultural.rcservice.config.CatalogProperties;
 import com.rotacultural.rcservice.dtos.catalog.CatalogRunResp;
+import com.rotacultural.rcservice.dtos.catalog.CatalogStatusResp;
 import com.rotacultural.rcservice.entities.CatalogSyncRun;
 import com.rotacultural.rcservice.entities.CatalogSyncRun.Status;
 import com.rotacultural.rcservice.entities.CatalogSyncRun.TriggerSource;
@@ -9,6 +10,7 @@ import com.rotacultural.rcservice.repositories.CatalogSyncRunRepository;
 import jakarta.persistence.EntityManager;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -17,13 +19,19 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 @Service
 public class CatalogSyncService {
     private static final String START_LOCK = "CONCAT('rc-catalog:', SHA1(DATABASE()))";
+    // O agendamento real fica no GitHub Actions (catalog-sync.yml); catalog.schedule-cron só calcula a próxima data.
+    private static final ZoneId SCHEDULE_ZONE = ZoneId.of("America/Sao_Paulo");
+    private static final String SCHEDULE_LABEL = "Domingos às 03:00 (horário de Brasília)";
     static final String BUDGET_ERROR =
             "Limite de chamadas externas atingido. Aumente catalog.max-api-calls-per-run para retomar.";
 
@@ -112,6 +120,16 @@ public class CatalogSyncService {
             return transaction.execute(ignored -> pause(step));
         }
         return transaction.execute(ignored -> finish(step, fetch));
+    }
+
+    public CatalogStatusResp status() {
+        ZonedDateTime next = CronExpression.parse(properties.getScheduleCron()).next(ZonedDateTime.now(SCHEDULE_ZONE));
+        return new CatalogStatusResp(
+                runs.findFirstByOrderByIdRunDesc().map(this::response).orElse(null),
+                runs.findFirstByTriggerSourceOrderByIdRunDesc(TriggerSource.SCHEDULE.name())
+                        .map(this::response).orElse(null),
+                next == null ? null : next.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                SCHEDULE_LABEL);
     }
 
     private static String failureMessage(RuntimeException ex) {

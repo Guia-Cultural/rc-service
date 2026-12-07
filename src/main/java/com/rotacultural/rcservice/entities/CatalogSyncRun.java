@@ -16,7 +16,9 @@ import java.time.LocalDateTime;
 public class CatalogSyncRun {
 
     public enum Status { RUNNING, COMPLETED, COMPLETED_WITH_ERRORS, FAILED }
-    public enum TriggerSource { ADMIN, TOKEN, CLI }
+    // SCHEDULE e MANUAL vêm do token do GitHub Actions; ADMIN do painel; CLI do CatalogImportRunner.
+    // Execuções antigas podem ter "TOKEN" gravado (a coluna é texto).
+    public enum TriggerSource { ADMIN, SCHEDULE, MANUAL, CLI }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
