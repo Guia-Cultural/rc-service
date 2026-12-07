@@ -48,3 +48,6 @@ Thumbs.db
 .worktrees/
 /deploy/
 /docs/
+
+# Estado local de ferramentas de agentes (nunca versionar)
+.omc/

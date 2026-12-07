@@ -50,7 +50,8 @@ import java.util.Optional;
 @Service
 public class PlacesService {
 
-    private static final int MAX_IMAGES_PER_PLACE = 10;
+    private static final int MIN_IMAGES_PER_PLACE = 1;
+    private static final int MAX_IMAGES_PER_PLACE = 5;
 
     private final PlacesRepository placesRepository;
     private final CategoriesRepository categoriesRepository;
@@ -94,8 +95,8 @@ public class PlacesService {
         setCommonFields(place, req, category);
         place.setCreateBy(creator);
 
-        // Regra de segurança: locais criados por NATIVO sempre iniciam EM_AVALIACAO
-        if (creator.getRole() == Role.ADMIN && req.getStatus() != null) {
+        // A criação não recebe fotos. Mesmo para ADMIN, a aprovação aguarda o upload.
+        if (creator.getRole() == Role.ADMIN && req.getStatus() == Status.REJEITADO) {
             place.setStatus(req.getStatus());
         } else {
             place.setStatus(Status.EM_AVALIACAO);
@@ -168,7 +169,7 @@ public class PlacesService {
 
     @Transactional
     public LocResp update(Long id, LocReq req) {
-        Places place = getPlace(id);
+        Places place = getPlaceForUpdate(id);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
         validateCoordinates(req);
@@ -184,6 +185,7 @@ public class PlacesService {
                 place.setRejectionReason(null);
             }
         } else if (req.getStatus() != null) {
+            validateApprovalImages(id, req.getStatus());
             place.setStatus(req.getStatus());
             if (req.getStatus() == Status.APROVADO) {
                 place.setRejectionReason(null);
@@ -202,7 +204,9 @@ public class PlacesService {
             );
         }
 
-        Places place = getPlace(id);
+        Places place = getPlaceForUpdate(id);
+        // Regra: um local só pode ser aprovado se tiver pelo menos 1 foto
+        validateApprovalImages(id, req.getStatus());
         place.setStatus(req.getStatus());
 
         if (req.getStatus() == Status.REJEITADO) {
@@ -219,13 +223,21 @@ public class PlacesService {
 
     @Transactional
     public void delete(Long id) {
-        Places place = getPlace(id);
+        Places place = getPlaceForUpdate(id);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
-        List<PlaceImage> images = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(id);
-        for (PlaceImage image : images) {
-            storageService.delete(image.getUrl());
-        }
+        List<String> imageUrls = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(id)
+                .stream()
+                .map(PlaceImage::getUrl)
+                .toList();
+        // Os arquivos só são apagados depois do commit: se a exclusão no banco falhar,
+        // os registros continuam apontando para fotos que ainda existem.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                imageUrls.forEach(storageService::delete);
+            }
+        });
 
         favoritesRepository.deleteByPlace_IdLoc(id);
         feedbacksRepository.deleteByPlaces_IdLoc(id);
@@ -236,7 +248,7 @@ public class PlacesService {
 
     @Transactional
     public List<PlaceImageResp> uploadImages(Long placeId, List<MultipartFile> files, boolean cover) {
-        Places place = getPlace(placeId);
+        Places place = getPlaceForUpdate(placeId);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
         if (files == null || files.isEmpty()) {
@@ -245,9 +257,11 @@ public class PlacesService {
 
         long existingCount = placeImageRepository.countByPlace_IdLoc(placeId);
         if (existingCount + files.size() > MAX_IMAGES_PER_PLACE) {
+            long available = Math.max(0, MAX_IMAGES_PER_PLACE - existingCount);
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
-                    "Limite máximo de " + MAX_IMAGES_PER_PLACE + " imagens por local excedido"
+                    "Cada local pode ter no máximo %d fotos. Este local já tem %d; envie no máximo %d."
+                            .formatted(MAX_IMAGES_PER_PLACE, existingCount, available)
             );
         }
 
@@ -311,41 +325,81 @@ public class PlacesService {
     public List<PlaceImageResp> listImages(Long placeId) {
         Places place = getPlace(placeId);
         ensureCanViewPlace(place);
-        return placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId)
-                .stream()
-                .map(image -> toImageResponse(image, place.getStatus()))
-                .toList();
+        return listImageResponses(place);
+    }
+
+    @Transactional
+    public List<PlaceImageResp> updateCover(Long placeId, Long imageId) {
+        Places place = getPlaceForUpdate(placeId);
+        authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
+
+        PlaceImage image = getPlaceImage(placeId, imageId);
+        List<PlaceImage> images = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
+        setCover(place, images, image);
+        return listImageResponses(place);
     }
 
     @Transactional
     public void deleteImage(Long placeId, Long imageId) {
-        Places place = getPlace(placeId);
+        Places place = getPlaceForUpdate(placeId);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
-        PlaceImage image = placeImageRepository.findById(imageId)
-                .orElseThrow(() -> new EntityNotFoundException("Imagem não encontrada"));
-
-        if (!image.getPlace().getIdLoc().equals(placeId)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Imagem não pertence a este local");
+        PlaceImage image = getPlaceImage(placeId, imageId);
+        if (placeImageRepository.countByPlace_IdLoc(placeId) <= MIN_IMAGES_PER_PLACE) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "O local precisa manter pelo menos 1 foto. Envie outra foto antes de excluir esta."
+            );
         }
 
         boolean wasCover = Boolean.TRUE.equals(image.getCover())
                 || image.getUrl().equals(place.getCoverImage());
-        storageService.delete(image.getUrl());
         placeImageRepository.delete(image);
 
         if (wasCover) {
             List<PlaceImage> remaining = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
-            if (remaining.isEmpty()) {
-                place.setCoverImage(null);
-            } else {
-                PlaceImage nextCover = remaining.get(0);
-                nextCover.setCover(true);
-                placeImageRepository.save(nextCover);
-                place.setCoverImage(nextCover.getUrl());
-            }
-            placesRepository.save(place);
+            setCover(place, remaining, remaining.getFirst());
         }
+
+        // Remove o arquivo só após confirmar a exclusão no banco.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                storageService.delete(image.getUrl());
+            }
+        });
+    }
+
+    private void validateApprovalImages(Long placeId, Status status) {
+        if (status == Status.APROVADO && placeImageRepository.countByPlace_IdLoc(placeId) < MIN_IMAGES_PER_PLACE) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Envie pelo menos 1 foto antes de aprovar o local."
+            );
+        }
+    }
+
+    private PlaceImage getPlaceImage(Long placeId, Long imageId) {
+        PlaceImage image = placeImageRepository.findById(imageId)
+                .orElseThrow(() -> new EntityNotFoundException("Imagem não encontrada"));
+        if (!image.getPlace().getIdLoc().equals(placeId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Imagem não pertence a este local");
+        }
+        return image;
+    }
+
+    private void setCover(Places place, List<PlaceImage> images, PlaceImage coverImage) {
+        for (PlaceImage image : images) {
+            image.setCover(image.getIdImage().equals(coverImage.getIdImage()));
+        }
+        place.setCoverImage(coverImage.getUrl());
+    }
+
+    private List<PlaceImageResp> listImageResponses(Places place) {
+        return placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(place.getIdLoc())
+                .stream()
+                .map(image -> toImageResponse(image, place.getStatus()))
+                .toList();
     }
 
     private void ensureCanViewPlace(Places place) {
@@ -363,6 +417,12 @@ public class PlacesService {
 
     private Places getPlace(Long id) {
         return placesRepository.findById(id)
+                .orElseThrow(() -> new EntityNotFoundException("Local não encontrado"));
+    }
+
+    private Places getPlaceForUpdate(Long id) {
+        // Serializa as alterações do local e das fotos até o fim da transação.
+        return placesRepository.findForUpdateByIdLoc(id)
                 .orElseThrow(() -> new EntityNotFoundException("Local não encontrado"));
     }
 
@@ -415,9 +475,9 @@ public class PlacesService {
         place.setBusinessHours(req.getBusinessHours().trim());
         place.setPrice(req.getPrice());
         place.setEstimatedCost(req.getEstimatedCost());
-        if (req.getCoverImage() != null && !req.getCoverImage().isBlank()) {
-            place.setCoverImage(ImageFileValidator.stripQuery(req.getCoverImage().trim()));
-        }
+        // A capa NÃO vem do corpo da requisição: ela só muda pelo upload de fotos
+        // ou por PATCH /places/{id}/images/{imageId}/cover, garantindo que aponte
+        // sempre para uma foto real deste local (sem URLs externas ou de outro local).
         place.setOfficialWebsite(trimToNull(req.getOfficialWebsite()));
         place.setTicketLink(trimToNull(req.getTicketLink()));
         place.setContact(trimToNull(req.getContact()));

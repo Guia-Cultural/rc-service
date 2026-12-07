@@ -9,7 +9,9 @@ import com.rotacultural.rcservice.config.JwtConfig;
 import com.rotacultural.rcservice.entities.Categories;
 import com.rotacultural.rcservice.entities.Users;
 import com.rotacultural.rcservice.entities.enums.Role;
+import com.rotacultural.rcservice.entities.enums.Status;
 import com.rotacultural.rcservice.repositories.CategoriesRepository;
+import com.rotacultural.rcservice.repositories.PlacesRepository;
 import com.rotacultural.rcservice.repositories.UsersRepository;
 import com.rotacultural.rcservice.services.storage.AzureBlobStorageService;
 import com.rotacultural.rcservice.services.storage.ImageFileValidator;
@@ -31,7 +33,12 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -56,6 +63,9 @@ class MvpIntegrationTests {
 
     @Autowired
     private CategoriesRepository categoriesRepository;
+
+    @Autowired
+    private PlacesRepository placesRepository;
 
     @Autowired
     private JwtEncoder jwtEncoder;
@@ -320,10 +330,7 @@ class MvpIntegrationTests {
                 .andExpect(status().isForbidden());
 
         // Upload de imagem PNG válida pelo NATIVO criador
-        byte[] validPngHeader = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
-        MockMultipartFile pngFile = new MockMultipartFile(
-                "files", "fachada.png", "image/png", validPngHeader
-        );
+        MockMultipartFile pngFile = new MockMultipartFile("files", "fachada.png", "image/png", pngBytes());
 
         MvcResult uploadResult = mockMvc.perform(multipart("/places/" + placeId + "/images")
                         .file(pngFile)
@@ -394,10 +401,197 @@ class MvpIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].name", not(hasItem(rejectedName))));
 
-        // Exclusão da imagem pelo dono
+        // O dono envia uma substituta antes de excluir a capa.
+        uploadPhotos(placeId, nativoToken, 1).andExpect(status().isCreated());
         mockMvc.perform(delete("/places/" + placeId + "/images/" + imageId)
                         .header("Authorization", "Bearer " + nativoToken))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void uploadShouldEnforcePhotoLimitsAcrossRequests() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        uploadPhotos(placeId, nativoToken, 0)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Envie pelo menos uma imagem"));
+        uploadPhotos(placeId, nativoToken, 6)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        "Cada local pode ter no máximo 5 fotos. Este local já tem 0; envie no máximo 5."));
+        uploadPhotos(placeId, nativoToken, 5)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.length()").value(5));
+
+        long otherPlaceId = createPlaceForPhotos(nativoToken);
+        uploadPhotos(otherPlaceId, nativoToken, 3).andExpect(status().isCreated());
+        uploadPhotos(otherPlaceId, nativoToken, 3)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        "Cada local pode ter no máximo 5 fotos. Este local já tem 3; envie no máximo 2."));
+        mockMvc.perform(get("/places/{id}/images", otherPlaceId).header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3));
+    }
+
+    @Test
+    void deletionShouldKeepAtLeastOnePhotoAndReassignTheCover() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        MvcResult firstUpload = uploadPhotos(placeId, nativoToken, 1)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$[0].cover").value(true))
+                .andReturn();
+        JsonNode firstPhoto = objectMapper.readTree(firstUpload.getResponse().getContentAsString()).get(0);
+        long firstPhotoId = firstPhoto.get("id").asLong();
+
+        mockMvc.perform(delete("/places/{id}/images/{imageId}", placeId, firstPhotoId)
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        "O local precisa manter pelo menos 1 foto. Envie outra foto antes de excluir esta."));
+        mockMvc.perform(get("/places/{id}/images", placeId).header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(firstPhotoId));
+        mockMvc.perform(get(ImageFileValidator.stripQuery(firstPhoto.get("url").asText()))
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk());
+
+        MvcResult secondUpload = uploadPhotos(placeId, nativoToken, 1)
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode secondPhoto = objectMapper.readTree(secondUpload.getResponse().getContentAsString()).get(0);
+        long secondPhotoId = secondPhoto.get("id").asLong();
+
+        mockMvc.perform(delete("/places/{id}/images/{imageId}", placeId, firstPhotoId)
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/places/{id}/images", placeId).header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(secondPhotoId))
+                .andExpect(jsonPath("$[0].cover").value(true));
+        assertThat(placesRepository.findById(placeId).orElseThrow().getCoverImage())
+                .isEqualTo(ImageFileValidator.stripQuery(secondPhoto.get("url").asText()));
+    }
+
+    @Test
+    void adminShouldOnlyApprovePlacesWithPhotos() throws Exception {
+        long placeId = createPlaceForPhotos(adminToken);
+        String approvalMessage = "Envie pelo menos 1 foto antes de aprovar o local.";
+        mockMvc.perform(patch("/places/{id}/status", placeId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"APROVADO\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(approvalMessage));
+        mockMvc.perform(put("/places/{id}", placeId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(placePhotoRequest()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(approvalMessage));
+
+        uploadPhotos(placeId, adminToken, 1).andExpect(status().isCreated());
+        mockMvc.perform(patch("/places/{id}/status", placeId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"APROVADO\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APROVADO"));
+    }
+
+    @Test
+    void legacyApprovedPlaceWithoutPhotosShouldRemainPublic() throws Exception {
+        long placeId = createPlaceForPhotos(adminToken);
+        var legacyPlace = placesRepository.findById(placeId).orElseThrow();
+        legacyPlace.setStatus(Status.APROVADO);
+        placesRepository.save(legacyPlace);
+
+        mockMvc.perform(get("/places").param("q", legacyPlace.getName()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(placeId))
+                .andExpect(jsonPath("$[0].images").isEmpty());
+        mockMvc.perform(get("/places/paged").param("q", legacyPlace.getName()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(placeId))
+                .andExpect(jsonPath("$.content[0].images").isEmpty());
+    }
+
+    @Test
+    void coverShouldBeUniqueCanonicalAndRestrictedToTheOwnerOrAdmin() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        long adminPlaceId = createPlaceForPhotos(adminToken);
+        MvcResult upload = uploadPhotos(placeId, nativoToken, 2)
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode photos = objectMapper.readTree(upload.getResponse().getContentAsString());
+        long originalCoverId = photos.get(0).get("id").asLong();
+        long newCoverId = photos.get(1).get("id").asLong();
+        String canonicalUrl = ImageFileValidator.stripQuery(photos.get(1).get("url").asText());
+        String coverRoute = "/places/{id}/images/{imageId}/cover";
+
+        mockMvc.perform(patch(coverRoute, placeId, newCoverId)).andExpect(status().isUnauthorized());
+        mockMvc.perform(patch(coverRoute, adminPlaceId, newCoverId)
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(coverRoute, adminPlaceId, newCoverId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch(coverRoute, placeId, Long.MAX_VALUE)
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(patch(coverRoute, placeId, newCoverId)
+                        .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(newCoverId))
+                .andExpect(jsonPath("$[0].cover").value(true))
+                .andExpect(jsonPath("$[1].id").value(originalCoverId))
+                .andExpect(jsonPath("$[1].cover").value(false));
+        assertThat(placesRepository.findById(placeId).orElseThrow().getCoverImage()).isEqualTo(canonicalUrl);
+
+        // Com o local aprovado, o PATCH e a listagem retornam URLs públicas.
+        mockMvc.perform(put("/places/{id}", placeId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(placePhotoRequest()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APROVADO"))
+                .andExpect(jsonPath("$.coverImage").value(canonicalUrl));
+        MvcResult adminUpdate = mockMvc.perform(patch(coverRoute, placeId, originalCoverId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(originalCoverId))
+                .andReturn();
+        MvcResult listing = mockMvc.perform(get("/places/{id}/images", placeId))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(listing.getResponse().getContentAsString()))
+                .isEqualTo(objectMapper.readTree(adminUpdate.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void coverImageFromRequestBodyShouldBeIgnored() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        MvcResult upload = uploadPhotos(placeId, nativoToken, 1)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String canonicalUrl = ImageFileValidator.stripQuery(
+                objectMapper.readTree(upload.getResponse().getContentAsString()).get(0).get("url").asText());
+
+        // Tentativa de apontar a capa para uma URL externa pelo PUT do próprio dono
+        String body = placePhotoRequest().replace(
+                "\"status\": \"APROVADO\"",
+                "\"coverImage\": \"https://exemplo.invalid/rastreador.png\"");
+        mockMvc.perform(put("/places/{id}", placeId)
+                        .header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                // Local ainda em avaliação: a resposta traz a URL canônica assinada (?exp=&sig=)
+                .andExpect(jsonPath("$.coverImage").value(org.hamcrest.Matchers.startsWith(canonicalUrl)));
+        assertThat(placesRepository.findById(placeId).orElseThrow().getCoverImage()).isEqualTo(canonicalUrl);
     }
 
     @Test
@@ -551,7 +745,7 @@ class MvpIntegrationTests {
         Mockito.when(containerClient.exists()).thenReturn(true);
         Mockito.when(containerClient.getBlobClient(Mockito.anyString())).thenReturn(blobClient);
         Mockito.when(blobClient.exists()).thenReturn(true);
-        byte[] validPng = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
+        byte[] validPng = pngBytes();
         Mockito.when(blobClient.downloadContent()).thenReturn(BinaryData.fromBytes(validPng));
 
         AzureBlobStorageService azureStorage = new AzureBlobStorageService(containerClient);
@@ -605,6 +799,50 @@ class MvpIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].city").value("Salvador"));
+    }
+
+    private long createPlaceForPhotos(String token) throws Exception {
+        MvcResult result = mockMvc.perform(post("/places")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(placePhotoRequest()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("EM_AVALIACAO"))
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asLong();
+    }
+
+    private String placePhotoRequest() {
+        return """
+                {
+                  "name": "Local de teste %s",
+                  "description": "Local para testar as regras de fotos",
+                  "catId": %d,
+                  "address": "Rua Teste, 10",
+                  "city": "Campinas",
+                  "state": "SP",
+                  "country": "Brasil",
+                  "businessHours": "09h às 17h",
+                  "price": "GRATUITO",
+                  "status": "APROVADO"
+                }
+                """.formatted(UUID.randomUUID(), defaultCategoryId);
+    }
+
+    private ResultActions uploadPhotos(long placeId, String token, int count) throws Exception {
+        var request = multipart("/places/{id}/images", placeId);
+        byte[] png = pngBytes();
+        for (int number = 1; number <= count; number++) {
+            request.file(new MockMultipartFile("files", "foto-" + number + ".png", "image/png", png));
+        }
+        return mockMvc.perform(request.header("Authorization", "Bearer " + token));
+    }
+
+    private static byte[] pngBytes() throws IOException {
+        var image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        var output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        return output.toByteArray();
     }
 
     private String loginAndGetToken(String email, String password) throws Exception {

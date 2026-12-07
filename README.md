@@ -88,11 +88,13 @@ cp .env.example .env
 
 ## Storage de Imagens (Local e Azure Blob Storage)
 
-- Upload via `POST /places/{id}/images` (`multipart/form-data`, campo `files`, parâmetro opcional `cover=true|false`), com validação completa em `ImageFileValidator`:
-  - limite de `5 MB` por arquivo (`25 MB` por requisição) e até `10` imagens por local;
+- Upload via `POST /places/{id}/images` (`multipart/form-data`, campo `files`, parâmetro opcional `cover=true|false`). O local pode ter até cinco fotos no total. `ImageFileValidator` valida os arquivos:
+  - limite de `5 MB` por arquivo (`25 MB` por requisição);
   - formatos aceitos: `.jpg`, `.jpeg`, `.png`, `.webp` validados por extensão, `Content-Type` e assinatura binária (magic bytes);
   - rollback automático em falha parcial no lote para evitar arquivos órfãos;
   - apenas chave canônica `/uploads/places/{id}/{uuid}.{ext}` e metadados vão ao MySQL (sem Base64 nem URLs SAS expiradas gravadas no banco).
+- Envie pelo menos uma foto antes de aprovar o local. O cadastro com status `APROVADO` inicia em `EM_AVALIACAO`. Para excluir a última foto, envie uma substituta primeiro.
+- O dono ou `ADMIN` pode definir a capa em `PATCH /places/{placeId}/images/{imageId}/cover`. A resposta lista as fotos com a nova capa em primeiro lugar.
 - Provedores sob a interface `StorageService`:
   - **`FileSystemStorageService` (`app.storage.provider=local`):** padrão em `dev`/`test`, gravando em `UPLOAD_DIR`.
   - **`AzureBlobStorageService` (`app.storage.provider=azure`):** padrão em `prod`, utilizando o SDK oficial `com.azure:azure-storage-blob` + `DefaultAzureCredential` (Managed Identity na Azure) em container **privado** (`places-media`).
@@ -179,7 +181,7 @@ Hierarquia configurada no `SecurityConfig`: **`ADMIN > NATIVO > USUARIO`** (+ ac
 | **Usuários** | `POST /user`, `GET /user` (ADMIN), `GET /user/{id}`, `PUT /user/{id}`, `PATCH/PUT /user/{id}/role` (ADMIN), `DELETE /user/{id}` |
 | **Categorias** | `GET /categories`, `GET /categories/{id}`, `POST /categories` (ADMIN), `PUT /categories/{id}` (ADMIN), `DELETE /categories/{id}` (ADMIN) |
 | **Locais** | `GET /places` (`q`, `city`, `state`, `catId`, `price`), `GET /places/paged`, `GET /places/{id}`, `GET /places/my` (NATIVO), `GET /places/admin` (ADMIN), `POST /places` (NATIVO), `PUT /places/{id}`, `PATCH/PUT /places/{id}/status` (ADMIN), `DELETE /places/{id}` |
-| **Imagens** | `POST /places/{id}/images`, `GET /places/{id}/images`, `DELETE /places/{placeId}/images/{imageId}` |
+| **Imagens** | `POST /places/{id}/images`, `GET /places/{id}/images`, `PATCH /places/{placeId}/images/{imageId}/cover`, `DELETE /places/{placeId}/images/{imageId}` |
 | **Viagens & Pref.** | `POST /trip`, `GET /trip/me`, `GET /trip/{id}`, `PUT /trip/{id}`, `DELETE /trip/{id}`, `GET /preferences/trip/{tripId}`, `POST/PUT/DELETE /preferences` |
 | **Recomendações** | `POST /recommendations/preview`, `GET /recommendations/trip/{tripId}` |
 | **Roteiros** | `POST /itineraries/generate/{tripId}`, `GET /itineraries/trip/{tripId}`, `GET /itineraries/me`, `GET/PUT/DELETE /itineraries/{id}` |
