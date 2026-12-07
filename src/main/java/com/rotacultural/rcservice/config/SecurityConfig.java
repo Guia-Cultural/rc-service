@@ -1,6 +1,7 @@
 package com.rotacultural.rcservice.config;
 
 import com.rotacultural.rcservice.repositories.UsersRepository;
+import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -58,6 +59,8 @@ public class SecurityConfig {
                 .formLogin(form -> form.disable())
 
                 .authorizeHttpRequests(auth -> auth
+                        // Respostas de erro (400/404/405/500) passam pelo dispatch ERROR; sem isso viravam 401/403
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/catalog/sync/**").hasAnyRole("ADMIN", "CATALOG_SYNC")
 
