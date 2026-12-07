@@ -1,11 +1,13 @@
 package com.rotacultural.rcservice.entities;
 
+import com.rotacultural.rcservice.entities.enums.Origin;
 import com.rotacultural.rcservice.entities.enums.Price;
 import com.rotacultural.rcservice.entities.enums.Status;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.*;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.CreationTimestamp;
 
 import java.math.BigDecimal;
@@ -14,6 +16,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
+@Table(name = "places",
+        uniqueConstraints = @UniqueConstraint(name = "uk_places_source_external", columnNames = {"source", "external_id"}),
+        indexes = {
+                @Index(name = "idx_places_wikidata", columnList = "wikidata_id"),
+                @Index(name = "idx_places_city_state", columnList = "city, state"),
+                @Index(name = "idx_places_status_date_create", columnList = "status, date_create")
+        })
 @Getter
 @Setter
 @AllArgsConstructor
@@ -97,6 +106,38 @@ public class Places {
     @CreationTimestamp
     @Column(name = "date_create", nullable = false, updatable = false)
     private LocalDateTime dateCreate;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    @ColumnDefault("'MANUAL'")
+    private Origin origin = Origin.MANUAL;
+
+    @Column(length = 30)
+    private String source;
+
+    @Column(name = "external_id", length = 100)
+    private String externalId;
+
+    @Column(name = "wikidata_id", length = 20)
+    private String wikidataId;
+
+    @Column(length = 9)
+    private String postalCode;
+
+    @Column(length = 300)
+    private String sourceUrl;
+
+    @Column(length = 200)
+    private String dataLicense;
+
+    @Column(length = 300)
+    private String attribution;
+
+    private LocalDateTime lastSyncedAt;
+
+    @Column(nullable = false, columnDefinition = "BIT(1)")
+    @ColumnDefault("b'0'")
+    private boolean syncLocked;
 
     @OneToMany(mappedBy = "place", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<PlaceImage> images = new ArrayList<>();

@@ -133,7 +133,7 @@ class MvpIntegrationTests {
                 {
                   "name": "Tentativa Admin",
                   "email": "hack.%s@rotacultural.com",
-                  "password": "Password123",
+                  "password": "Password@123",
                   "role": "ADMIN"
                 }
                 """.formatted(suffix);
@@ -147,7 +147,7 @@ class MvpIntegrationTests {
                 {
                   "name": "Novo Morador",
                   "email": "%s",
-                  "password": "Password123",
+                  "password": "Password@123",
                   "cep": "01310-100",
                   "role": "NATIVO",
                   "requestNative": true
@@ -1051,32 +1051,69 @@ class MvpIntegrationTests {
     void userShouldChangeOwnPasswordOnlyWithCurrentPassword() throws Exception {
         String email = "senha.audit." + UUID.randomUUID() + "@example.com";
         mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"Troca Senha\",\"email\":\"" + email + "\",\"password\":\"Original123\"}"))
+                        .content("{\"name\":\"Troca Senha\",\"email\":\"" + email + "\",\"password\":\"Original@123\"}"))
                 .andExpect(status().isCreated());
-        String token = loginAndGetToken(email, "Original123");
+        String token = loginAndGetToken(email, "Original@123");
 
         mockMvc.perform(patch("/user/me/password").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"NovaSenha456\"}"))
+                        .content("{\"currentPassword\":\"Original@123\",\"newPassword\":\"NovaSenha@456\"}"))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"currentPassword\":\"errada000\",\"newPassword\":\"NovaSenha456\"}"))
+                        .content("{\"currentPassword\":\"errada000\",\"newPassword\":\"NovaSenha@456\"}"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"curta\"}"))
+                        .content("{\"currentPassword\":\"Original@123\",\"newPassword\":\"curta\"}"))
                 .andExpect(status().isBadRequest());
+        // Mesma regra do cadastro: maiúscula, minúscula, número e caractere especial
         mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"currentPassword\":\"Original123\",\"newPassword\":\"NovaSenha456\"}"))
+                        .content("{\"currentPassword\":\"Original@123\",\"newPassword\":\"semsimbolo123\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.newPassword").exists());
+        mockMvc.perform(patch("/user/me/password").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Original@123\",\"newPassword\":\"NovaSenha@456\"}"))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"" + email + "\",\"password\":\"Original123\"}"))
+                        .content("{\"email\":\"" + email + "\",\"password\":\"Original@123\"}"))
                 .andExpect(status().isUnauthorized());
-        assertThat(loginAndGetToken(email, "NovaSenha456")).isNotBlank();
+        assertThat(loginAndGetToken(email, "NovaSenha@456")).isNotBlank();
 
         usersRepository.findByEmailIgnoreCase(email).ifPresent(usersRepository::delete);
     }
 
+
+    @Test
+    void registrationShouldRejectWeakOrTooLongPasswords() throws Exception {
+        String email = "senha.fraca." + UUID.randomUUID() + "@example.com";
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Senha Fraca\",\"email\":\"" + email + "\",\"password\":\"semmaiuscula1!\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.password").exists());
+        String tooLong = "Aa1!" + "x".repeat(69); // 73 caracteres: acima do limite do BCrypt
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Senha Longa\",\"email\":\"" + email + "\",\"password\":\"" + tooLong + "\"}"))
+                .andExpect(status().isBadRequest());
+        String accented = "Aa1!" + "ç".repeat(40); // 44 caracteres, mas 84 bytes em UTF-8
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Senha Acentuada\",\"email\":\"" + email + "\",\"password\":\"" + accented + "\"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(usersRepository.findByEmailIgnoreCase(email)).isEmpty();
+    }
+
+    @Test
+    void frameworkErrorsShouldReturnProperStatusWithoutInternalDetails() throws Exception {
+        mockMvc.perform(get("/places/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Parâmetro inválido na requisição"));
+        mockMvc.perform(get("/places/999999"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"   \",\"email\":\"nao-e-email\",\"password\":\"Valida@123\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.name").exists())
+                .andExpect(jsonPath("$.errors.email").exists());
+    }
 }

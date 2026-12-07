@@ -1,5 +1,6 @@
 package com.rotacultural.rcservice.dtos.places;
 
+import com.rotacultural.rcservice.entities.enums.Origin;
 import com.rotacultural.rcservice.entities.enums.Price;
 import com.rotacultural.rcservice.entities.enums.Status;
 import lombok.AllArgsConstructor;
@@ -40,4 +41,11 @@ public class LocResp {
     private List<PlaceImageResp> images;
     private Double averageRating;
     private Integer reviewCount;
+    private Origin origin;
+    private String source;
+    private String sourceUrl;
+    private String dataLicense;
+    private String attribution;
+    private String postalCode;
+    private LocalDateTime lastSyncedAt;
 }

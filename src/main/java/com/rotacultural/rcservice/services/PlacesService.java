@@ -8,6 +8,7 @@ import com.rotacultural.rcservice.entities.Categories;
 import com.rotacultural.rcservice.entities.PlaceImage;
 import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.Users;
+import com.rotacultural.rcservice.entities.enums.Origin;
 import com.rotacultural.rcservice.entities.enums.Price;
 import com.rotacultural.rcservice.entities.enums.Role;
 import com.rotacultural.rcservice.entities.enums.Status;
@@ -196,6 +197,7 @@ public class PlacesService {
             }
         }
 
+        lockCatalogSync(place);
         return toResponse(placesRepository.save(place));
     }
 
@@ -323,6 +325,7 @@ public class PlacesService {
             throw ex;
         }
 
+        lockCatalogSync(place);
         return uploaded;
     }
 
@@ -341,6 +344,7 @@ public class PlacesService {
         PlaceImage image = getPlaceImage(placeId, imageId);
         List<PlaceImage> images = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
         setCover(place, images, image);
+        lockCatalogSync(place);
         return listImageResponses(place);
     }
 
@@ -360,6 +364,7 @@ public class PlacesService {
         boolean wasCover = Boolean.TRUE.equals(image.getCover())
                 || image.getUrl().equals(place.getCoverImage());
         placeImageRepository.delete(image);
+        lockCatalogSync(place);
 
         if (wasCover) {
             List<PlaceImage> remaining = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
@@ -373,6 +378,12 @@ public class PlacesService {
                 storageService.delete(image.getUrl());
             }
         });
+    }
+
+    private void lockCatalogSync(Places place) {
+        if (place.getOrigin() == Origin.IMPORTADO) {
+            place.setSyncLocked(true);
+        }
     }
 
     private void validateApprovalImages(Long placeId, Status status) {
@@ -642,6 +653,13 @@ public class PlacesService {
             response.setStatus(place.getStatus());
             response.setRejectionReason(place.getRejectionReason());
             response.setDateCreate(place.getDateCreate());
+            response.setOrigin(place.getOrigin());
+            response.setSource(place.getSource());
+            response.setSourceUrl(place.getSourceUrl());
+            response.setDataLicense(place.getDataLicense());
+            response.setAttribution(place.getAttribution());
+            response.setPostalCode(place.getPostalCode());
+            response.setLastSyncedAt(place.getLastSyncedAt());
 
             List<PlaceImageResp> imageResps = imagesByPlaceId.getOrDefault(place.getIdLoc(), Collections.emptyList());
             response.setImages(imageResps);
@@ -678,6 +696,10 @@ public class PlacesService {
         resp.setSizeBytes(image.getSizeBytes());
         resp.setCover(Boolean.TRUE.equals(image.getCover()));
         resp.setDateCreate(image.getDateCreate());
+        resp.setSourceUrl(image.getSourceUrl());
+        resp.setAuthor(image.getAuthor());
+        resp.setLicense(image.getLicense());
+        resp.setLicenseUrl(image.getLicenseUrl());
         return resp;
     }
 }

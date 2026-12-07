@@ -18,4 +18,8 @@ public class PlaceImageResp {
     private Long sizeBytes;
     private Boolean cover;
     private LocalDateTime dateCreate;
+    private String sourceUrl;
+    private String author;
+    private String license;
+    private String licenseUrl;
 }

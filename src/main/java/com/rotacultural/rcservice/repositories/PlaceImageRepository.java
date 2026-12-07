@@ -11,6 +11,8 @@ import java.util.List;
 public interface PlaceImageRepository extends JpaRepository<PlaceImage, Long> {
     List<PlaceImage> findByPlace_IdLocOrderByCoverDescDateCreateAsc(Long idLoc);
 
+    List<PlaceImage> findByPlace_IdLocOrderByIdImage(Long idLoc);
+
     List<PlaceImage> findByPlace_IdLocInOrderByCoverDescDateCreateAsc(Collection<Long> placeIds);
 
     long countByPlace_IdLoc(Long idLoc);

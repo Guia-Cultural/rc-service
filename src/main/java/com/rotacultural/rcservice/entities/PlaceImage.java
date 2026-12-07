@@ -48,4 +48,16 @@ public class PlaceImage {
     @CreationTimestamp
     @Column(name = "date_create", nullable = false, updatable = false)
     private LocalDateTime dateCreate;
+
+    @Column(length = 500)
+    private String sourceUrl;
+
+    @Column(length = 300)
+    private String author;
+
+    @Column(length = 120)
+    private String license;
+
+    @Column(length = 300)
+    private String licenseUrl;
 }

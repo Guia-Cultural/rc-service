@@ -1,0 +1,99 @@
+name: Catálogo automático
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Simular importação
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: vars.ENABLE_CATALOG_SYNC == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CATALOG_API_URL: "${{ vars.CATALOG_API_URL }}"
+      CATALOG_SYNC_TOKEN: "${{ secrets.CATALOG_SYNC_TOKEN }}"
+      DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}"
+    steps:
+      - name: Sincronizar o catálogo cidade por cidade
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${CATALOG_API_URL:?Defina CATALOG_API_URL}"
+          : "${CATALOG_SYNC_TOKEN:?Defina CATALOG_SYNC_TOKEN}"
+          base_url="${CATALOG_API_URL%/}"
+          response=$(mktemp)
+          trap 'rm -f -- "$response"' EXIT
+
+          request() {
+            local path=$1 code attempt
+            for attempt in 1 2 3 4 5; do
+              code=$(curl --silent --show-error --connect-timeout 20 --max-time 240 \
+                --request POST --header "X-Catalog-Sync-Token: $CATALOG_SYNC_TOKEN" \
+                --output "$response" --write-out '%{http_code}' "$base_url$path") || code=000
+              case "$code" in
+                200|201) return 0 ;;
+                401|403) echo "Acesso ao catálogo negado (HTTP $code)." >&2; return 1 ;;
+                409|5??|000) if (( attempt < 5 )); then sleep 3; fi ;;
+                *) echo "Falha ao chamar o catálogo (HTTP $code)." >&2; return 1 ;;
+              esac
+            done
+            echo "Retentativas do catálogo esgotadas (HTTP $code)." >&2
+            return 1
+          }
+
+          write_summary() {
+            {
+              echo '## Catálogo automático'
+              jq -r '"Execução \(.id) — \(.status) · \(.nextCityIndex)/\(.totalCities) cidades · \(.apiCalls) chamadas externas",
+                     (if .lastError then "\nÚltimo erro: \(.lastError)" else empty end),
+                     "",
+                     (.report[] | "- " + .)' <<< "$run"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          request "/catalog/sync/runs?dryRun=$DRY_RUN"
+          run=$(< "$response")
+          id=$(jq -er '.id' <<< "$run")
+          if ! jq -e --argjson dry_run "$DRY_RUN" '.dryRun == $dry_run' <<< "$run" > /dev/null; then
+            echo 'A execução em aberto usa outro valor de dry-run.' >&2
+            write_summary
+            exit 1
+          fi
+
+          for ((step = 1; step <= 100; step++)); do
+            checkpoint=$(jq -er '.nextCityIndex' <<< "$run")
+            if ! request "/catalog/sync/runs/$id/step"; then
+              write_summary
+              exit 1
+            fi
+            run=$(< "$response")
+            if jq -e '.done' <<< "$run" > /dev/null; then
+              write_summary
+              jq -e '.status == "COMPLETED"' <<< "$run" > /dev/null
+              exit
+            fi
+            if [[ $(jq -er '.nextCityIndex' <<< "$run") == "$checkpoint" ]]; then
+              write_summary
+              echo 'A sincronização foi pausada sem avançar o checkpoint.' >&2
+              exit 1
+            fi
+            sleep 3
+          done
+
+          write_summary
+          echo 'A execução excedeu 100 passos.' >&2
+          exit 1
