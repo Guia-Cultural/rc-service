@@ -27,7 +27,7 @@ public class ItineraryController {
     @PostMapping("/generate/{tripId}")
     public ResponseEntity<?> generateForTrip(
             @PathVariable Long tripId,
-            @RequestBody(required = false) GenerateItineraryReq req
+            @Valid @RequestBody(required = false) GenerateItineraryReq req
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(itineraryService.generateForTrip(tripId, req));

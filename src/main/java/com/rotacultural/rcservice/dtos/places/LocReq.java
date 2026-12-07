@@ -2,9 +2,11 @@ package com.rotacultural.rcservice.dtos.places;
 
 import com.rotacultural.rcservice.entities.enums.Price;
 import com.rotacultural.rcservice.entities.enums.Status;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -56,16 +58,19 @@ public class LocReq {
     @NotNull
     private Price price;
 
-    @PositiveOrZero
+    @PositiveOrZero(message = "O custo estimado não pode ser negativo")
+    @Digits(integer = 8, fraction = 2, message = "O custo deve ter até 8 dígitos inteiros e 2 casas decimais")
     private BigDecimal estimatedCost;
 
     @Size(max = 500)
     private String coverImage;
 
     @Size(max = 300)
+    @Pattern(regexp = "^$|^https?://[^ ]+$", message = "O site oficial deve começar com http:// ou https://")
     private String officialWebsite;
 
     @Size(max = 300)
+    @Pattern(regexp = "^$|^https?://[^ ]+$", message = "O link de ingressos deve começar com http:// ou https://")
     private String ticketLink;
 
     @Size(max = 150)

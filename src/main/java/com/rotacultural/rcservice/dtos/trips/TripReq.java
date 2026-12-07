@@ -31,6 +31,7 @@ public class TripReq {
 
     @NotNull(message = "Orçamento é obrigatório")
     @PositiveOrZero(message = "Orçamento não pode ser negativo")
+    @Digits(integer = 8, fraction = 2, message = "O orçamento deve ter até 8 dígitos inteiros e 2 casas decimais")
     private BigDecimal budget;
 
     private List<Long> categoryIds;
