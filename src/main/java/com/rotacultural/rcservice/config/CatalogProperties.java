@@ -25,4 +25,11 @@ public class CatalogProperties {
     private String commonsApiUrl;
     private String wikipediaApiUrl;
     private String overpassUrl;
+    // Segunda instância pública do Overpass, usada só quando a principal falha.
+    private String overpassFallbackUrl;
+    // Restaurantes, cafés e hospedagens do OpenStreetMap, por cidade.
+    private boolean osmPois = true;
+    private int osmMaxFood = 25;
+    private int osmMaxLodging = 12;
+    private int osmTimeoutSeconds = 90;
 }

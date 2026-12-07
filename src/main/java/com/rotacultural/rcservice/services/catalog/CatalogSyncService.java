@@ -30,6 +30,8 @@ public class CatalogSyncService {
     private final CatalogSyncRunRepository runs;
     private final CatalogPlaceWriter writer;
     private final CatalogSource source;
+    private final OsmPoiClient osmPois;
+    private final OsmPlaceWriter osmWriter;
     private final CatalogCities cities;
     private final CatalogProperties properties;
     private final JdbcTemplate jdbc;
@@ -37,11 +39,14 @@ public class CatalogSyncService {
     private final TransactionTemplate transaction;
 
     public CatalogSyncService(CatalogSyncRunRepository runs, CatalogPlaceWriter writer, CatalogSource source,
-                              CatalogCities cities, CatalogProperties properties, JdbcTemplate jdbc,
+                              OsmPoiClient osmPois, OsmPlaceWriter osmWriter, CatalogCities cities,
+                              CatalogProperties properties, JdbcTemplate jdbc,
                               EntityManager entityManager, PlatformTransactionManager transactionManager) {
         this.runs = runs;
         this.writer = writer;
         this.source = source;
+        this.osmPois = osmPois;
+        this.osmWriter = osmWriter;
         this.cities = cities;
         this.properties = properties;
         this.jdbc = jdbc;
@@ -79,23 +84,42 @@ public class CatalogSyncService {
         });
     }
 
+    /**
+     * Processa uma cidade: pontos turísticos do Wikidata e restaurantes/hospedagens do OpenStreetMap.
+     * A falha de uma fonte fica registrada no relatório sem impedir a outra nem o avanço do checkpoint.
+     */
     public CatalogRunResp step(long id) {
         Step step = transaction.execute(ignored -> acquire(id));
+        Fetch fetch = new Fetch();
         try {
-            CatalogSource.CityResult result = source.fetch(step.city(), () -> countCall(step));
-            return transaction.execute(ignored -> finish(step, result, null));
+            try {
+                fetch.wikidata = source.fetch(step.city(), () -> countCall(step));
+            } catch (BudgetReached | ResponseStatusException ex) {
+                throw ex;
+            } catch (RuntimeException ex) {
+                fetch.wikidataError = failureMessage(ex);
+            }
+            if (properties.isOsmPois()) {
+                try {
+                    fetch.osm = osmPois.fetch(step.city(), () -> countCall(step));
+                } catch (BudgetReached | ResponseStatusException ex) {
+                    throw ex;
+                } catch (RuntimeException ex) {
+                    fetch.osmError = failureMessage(ex);
+                }
+            }
         } catch (BudgetReached ex) {
             return transaction.execute(ignored -> pause(step));
-        } catch (ResponseStatusException ex) {
-            throw ex;
-        } catch (RuntimeException ex) {
-            if (Thread.currentThread().isInterrupted()) {
-                throw ex;
-            }
-            String message = ex instanceof CatalogHttpClient.Failure ? ex.getMessage()
-                    : "Falha ao processar a cidade (" + ex.getClass().getSimpleName() + ")";
-            return transaction.execute(ignored -> finish(step, null, message));
         }
+        return transaction.execute(ignored -> finish(step, fetch));
+    }
+
+    private static String failureMessage(RuntimeException ex) {
+        if (Thread.currentThread().isInterrupted()) {
+            throw ex;
+        }
+        return ex instanceof CatalogHttpClient.Failure ? ex.getMessage()
+                : "Falha ao processar a cidade (" + ex.getClass().getSimpleName() + ")";
     }
 
     public List<CatalogRunResp> list() {
@@ -153,24 +177,34 @@ public class CatalogSyncService {
         return response(run);
     }
 
-    private CatalogRunResp finish(Step step, CatalogSource.CityResult result, String error) {
+    private CatalogRunResp finish(Step step, Fetch fetch) {
         CatalogSyncRun run = ownRun(step);
         LocalDateTime now = now();
+        if (BUDGET_ERROR.equals(run.getLastError())) {
+            run.setLastError(null);
+        }
         String line = step.city().name() + "/" + step.city().state() + " — ";
-        if (error != null) {
+        if (fetch.wikidataError != null) {
             run.setErrorCount(run.getErrorCount() + 1);
-            run.setLastError(CatalogText.limited(error, 500));
+            run.setLastError(CatalogText.limited(fetch.wikidataError, 500));
             line += "erro: " + run.getLastError();
         } else {
+            CatalogSource.CityResult result = fetch.wikidata;
             CatalogPlaceWriter.Counts counts = writer.apply(step.city(), result, run.isDryRun(), now);
             counts.addTo(run);
             line += counts.reportLine(run.isDryRun());
             if (result.warning() != null) {
                 line += " | " + result.warning();
             }
-            if (BUDGET_ERROR.equals(run.getLastError())) {
-                run.setLastError(null);
-            }
+        }
+        if (fetch.osm != null) {
+            CatalogPlaceWriter.Counts counts = osmWriter.apply(step.city(), fetch.osm, run.isDryRun(), now);
+            counts.addTo(run);
+            line += " | " + OsmPlaceWriter.reportLine(fetch.osm, counts, run.isDryRun());
+        } else if (fetch.osmError != null) {
+            run.setErrorCount(run.getErrorCount() + 1);
+            run.setLastError(CatalogText.limited("OpenStreetMap: " + fetch.osmError, 500));
+            line += " | OSM — erro: " + fetch.osmError;
         }
 
         run.setReport(run.getReport() == null ? line : run.getReport() + "\n" + line);
@@ -214,6 +248,14 @@ public class CatalogSyncService {
     }
 
     private record Step(long id, int cityIndex, LocalDateTime lease, CatalogSource.City city) {}
+
+    /** Resultado (ou mensagem de erro) de cada fonte para a cidade do passo. */
+    private static class Fetch {
+        CatalogSource.CityResult wikidata;
+        String wikidataError;
+        OsmPoiClient.Result osm;
+        String osmError;
+    }
     private static class BudgetReached extends RuntimeException {}
 
     public record StartResult(boolean created, CatalogRunResp run) {}

@@ -36,20 +36,27 @@ class CatalogHttpClient {
     }
 
     JsonNode post(String url, String accept, Map<String, String> parameters, Runnable countApiCall) {
-        return send(request(URI.create(url), accept)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString(form(parameters)))
-                .build(), countApiCall);
+        return post(url, accept, parameters, countApiCall, properties.getHttpTimeoutSeconds(),
+                properties.getMaxRetries());
     }
 
-    private HttpRequest.Builder request(URI uri, String accept) {
+    /** Versão com tempo limite e retentativas próprios, para consultas longas como a do Overpass por cidade. */
+    JsonNode post(String url, String accept, Map<String, String> parameters, Runnable countApiCall,
+                  int timeoutSeconds, int maxRetries) {
+        return send(request(URI.create(url), accept, timeoutSeconds)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form(parameters)))
+                .build(), countApiCall, maxRetries);
+    }
+
+    private HttpRequest.Builder request(URI uri, String accept, int timeoutSeconds) {
         return HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(properties.getHttpTimeoutSeconds()))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
                 .header("User-Agent", properties.getUserAgent())
                 .header("Accept", accept);
     }
 
-    private JsonNode send(HttpRequest request, Runnable countApiCall) {
+    private JsonNode send(HttpRequest request, Runnable countApiCall, int maxRetries) {
         String host = request.uri().getHost();
         for (int attempt = 0; ; attempt++) {
             long delay = Math.min(90, 2L << Math.min(attempt, 6));
@@ -83,7 +90,7 @@ class CatalogHttpClient {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Consulta do catálogo interrompida", ex);
             }
-            if (attempt >= properties.getMaxRetries()) {
+            if (attempt >= maxRetries) {
                 throw failure;
             }
             pause(Duration.ofSeconds(delay));
