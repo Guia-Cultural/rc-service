@@ -36,4 +36,10 @@ public class UserReq {
 
     @Size(max = 500)
     private String bio;
+
+    @Size(max = 100, message = "A cidade deve ter até 100 caracteres")
+    private String city;
+
+    @Pattern(regexp = "^$|^[A-Za-z]{2}$", message = "Informe a UF com 2 letras")
+    private String state;
 }

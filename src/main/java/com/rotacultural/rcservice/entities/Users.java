@@ -40,6 +40,15 @@ public class Users {
     @Size(max = 11)
     private String cep;
 
+    // Cidade/UF de origem: usada para identificar o "Nativo de {cidade}" nas avaliações.
+    @Size(max = 100)
+    @Column(length = 100)
+    private String city;
+
+    @Size(max = 2)
+    @Column(length = 2)
+    private String state;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private Role role;

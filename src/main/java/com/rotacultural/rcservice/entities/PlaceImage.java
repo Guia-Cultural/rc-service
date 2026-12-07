@@ -45,6 +45,11 @@ public class PlaceImage {
     @Column(name = "is_cover")
     private Boolean cover = false;
 
+    // Foto enviada pelo dono para um local já aprovado: só fica pública após a revisão do ADMIN.
+    @Column(nullable = false, columnDefinition = "BIT(1)")
+    @org.hibernate.annotations.ColumnDefault("b'0'")
+    private boolean pending;
+
     @CreationTimestamp
     @Column(name = "date_create", nullable = false, updatable = false)
     private LocalDateTime dateCreate;

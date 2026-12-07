@@ -1,6 +1,8 @@
 package com.rotacultural.rcservice.controllers;
 
 import com.rotacultural.rcservice.dtos.places.LocReq;
+import com.rotacultural.rcservice.dtos.places.LocResp;
+import com.rotacultural.rcservice.dtos.places.PendingEditReviewReq;
 import com.rotacultural.rcservice.dtos.places.PlaceImageResp;
 import com.rotacultural.rcservice.dtos.places.PlaceStatusReq;
 import com.rotacultural.rcservice.entities.enums.Price;
@@ -77,7 +79,26 @@ public class PlacesController {
             @PathVariable Long id,
             @RequestBody @Valid LocReq req
     ) {
-        return ResponseEntity.ok(placesService.update(id, req));
+        PlacesService.UpdateResult result = placesService.update(id, req);
+        // 202: a alteração foi recebida, mas só vai ao ar depois da revisão do ADMIN.
+        return ResponseEntity.status(result.pendingReview() ? HttpStatus.ACCEPTED : HttpStatus.OK)
+                .body(result.place());
+    }
+
+    @GetMapping("/admin/pending-edits")
+    public List<LocResp> readPendingEdits() {
+        return placesService.getPendingEdits();
+    }
+
+    @PatchMapping("/{id}/pending-edit")
+    public LocResp reviewPendingEdit(@PathVariable Long id, @RequestBody @Valid PendingEditReviewReq req) {
+        return placesService.reviewPendingEdit(id, req);
+    }
+
+    @DeleteMapping("/{id}/pending-edit")
+    public ResponseEntity<Void> cancelPendingEdit(@PathVariable Long id) {
+        placesService.cancelPendingEdit(id);
+        return ResponseEntity.noContent().build();
     }
 
     @PatchMapping("/{id}/status")

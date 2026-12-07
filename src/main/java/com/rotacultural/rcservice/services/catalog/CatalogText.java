@@ -134,6 +134,17 @@ final class CatalogText {
                 ? value.setScale(8, RoundingMode.HALF_UP) : null;
     }
 
+    /** Distância em metros entre dois pontos (fórmula de haversine). */
+    static double distanceMeters(BigDecimal lat1, BigDecimal lon1, BigDecimal lat2, BigDecimal lon2) {
+        double firstLat = Math.toRadians(lat1.doubleValue());
+        double secondLat = Math.toRadians(lat2.doubleValue());
+        double deltaLat = secondLat - firstLat;
+        double deltaLon = Math.toRadians(lon2.subtract(lon1).doubleValue());
+        double a = Math.pow(Math.sin(deltaLat / 2), 2)
+                + Math.cos(firstLat) * Math.cos(secondLat) * Math.pow(Math.sin(deltaLon / 2), 2);
+        return 12_742_000 * Math.asin(Math.sqrt(Math.min(a, 1)));
+    }
+
     static CatalogSource.Photo validPhoto(CatalogSource.Photo photo) {
         String mime = photo.mime();
         String license = photo.license() == null ? null : photo.license().strip();

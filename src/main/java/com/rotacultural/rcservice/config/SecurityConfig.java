@@ -1,5 +1,14 @@
 package com.rotacultural.rcservice.config;
 
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import org.springframework.web.util.ServletRequestPathUtils;
+
 import com.rotacultural.rcservice.repositories.UsersRepository;
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,7 +55,8 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtAuthenticationConverter jwtConverter,
-            @Value("${catalog.sync.token:}") String catalogSyncToken
+            @Value("${catalog.sync.token:}") String catalogSyncToken,
+            @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping handlerMapping
     ) throws Exception {
 
         http
@@ -66,7 +76,9 @@ public class SecurityConfig {
 
                         // Rotas específicas com restrição antes dos wildcards públicos
                         .requestMatchers(HttpMethod.GET, "/places/my").hasRole("NATIVO")
-                        .requestMatchers(HttpMethod.GET, "/places/admin").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/places/admin", "/places/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/places/*/pending-edit").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/places/*/pending-edit").hasRole("NATIVO")
                         .requestMatchers(HttpMethod.GET, "/feedbacks/me").hasRole("USUARIO")
 
                         // Consultas e ações administrativas globais
@@ -135,7 +147,9 @@ public class SecurityConfig {
                                 "/recommendations", "/recommendations/**"
                         ).hasRole("USUARIO")
 
-                        .anyRequest().denyAll()
+                        // Rota inexistente: deixa o Spring responder 404 (ou 405 para método errado).
+                        // Endpoints existentes sem regra acima continuam negados.
+                        .anyRequest().access(unknownRouteOnly(handlerMapping))
                 )
 
                 .addFilterAfter(new CatalogSyncTokenFilter(catalogSyncToken), BearerTokenAuthenticationFilter.class)
@@ -146,6 +160,29 @@ public class SecurityConfig {
                 );
 
         return http.build();
+    }
+
+    /**
+     * Libera apenas requisições que não correspondem a nenhum endpoint da API.
+     * Assim o cliente recebe 404/405 em vez de 401/403 para caminhos que não existem,
+     * sem abrir nenhum endpoint real que tenha ficado sem regra.
+     */
+    static AuthorizationManager<RequestAuthorizationContext> unknownRouteOnly(RequestMappingHandlerMapping handlerMapping) {
+        return (authentication, context) -> {
+            HttpServletRequest request = context.getRequest();
+            Object previousPath = request.getAttribute(ServletRequestPathUtils.PATH_ATTRIBUTE);
+            try {
+                ServletRequestPathUtils.parseAndCache(request);
+                return new AuthorizationDecision(handlerMapping.getHandler(request) == null);
+            } catch (HttpRequestMethodNotSupportedException ex) {
+                // O caminho existe com outro método: o handler não roda e o Spring devolve 405.
+                return new AuthorizationDecision(true);
+            } catch (Exception ex) {
+                return new AuthorizationDecision(false);
+            } finally {
+                request.setAttribute(ServletRequestPathUtils.PATH_ATTRIBUTE, previousPath);
+            }
+        };
     }
 
     @Bean

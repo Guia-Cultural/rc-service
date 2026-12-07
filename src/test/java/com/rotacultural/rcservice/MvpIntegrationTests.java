@@ -150,7 +150,9 @@ class MvpIntegrationTests {
                   "password": "Password@123",
                   "cep": "01310-100",
                   "role": "NATIVO",
-                  "requestNative": true
+                  "requestNative": true,
+                  "city": "São Paulo",
+                  "state": "SP"
                 }
                 """.formatted(email);
         MvcResult createResult = mockMvc.perform(post("/user")
@@ -411,10 +413,18 @@ class MvpIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].name", not(hasItem(rejectedName))));
 
-        // O dono envia uma substituta antes de excluir a capa.
-        uploadPhotos(placeId, nativoToken, 1).andExpect(status().isCreated());
+        // Local aprovado: a foto nova do dono aguarda revisão e a publicada não sai sem o ADMIN.
+        uploadPhotos(placeId, nativoToken, 1).andExpect(status().isCreated())
+                .andExpect(jsonPath("$[0].pending").value(true));
         mockMvc.perform(delete("/places/" + placeId + "/images/" + imageId)
                         .header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isConflict());
+        mockMvc.perform(patch("/places/" + placeId + "/pending-edit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/places/" + placeId + "/images/" + imageId)
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isNoContent());
     }
 
@@ -1115,5 +1125,248 @@ class MvpIntegrationTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.name").exists())
                 .andExpect(jsonPath("$.errors.email").exists());
+    }
+
+    @Test
+    void nativeEditOnApprovedPlaceShouldWaitForAdminAndKeepPublicVersion() throws Exception {
+        long placeId = createPlaceForPhotos(nativoToken);
+        uploadPhotos(placeId, nativoToken, 1).andExpect(status().isCreated());
+        mockMvc.perform(patch("/places/{id}/status", placeId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"APROVADO\"}"))
+                .andExpect(status().isOk());
+        String originalName = placesRepository.findById(placeId).orElseThrow().getName();
+        long favoriteCheck = placeId;
+        mockMvc.perform(post("/favorites").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"locId\": %d}".formatted(favoriteCheck)))
+                .andExpect(status().isCreated());
+
+        // NATIVO propõe alteração: 202, versão pública intacta, status não muda
+        String proposal = placePhotoRequest().replaceFirst("Local de teste [^\"]+", "Nome proposto pelo nativo");
+        mockMvc.perform(put("/places/{id}", placeId).header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(proposal))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.name").value(originalName))
+                .andExpect(jsonPath("$.status").value("APROVADO"))
+                .andExpect(jsonPath("$.hasPendingEdit").value(true))
+                .andExpect(jsonPath("$.pendingEdit.name").value("Nome proposto pelo nativo"));
+        mockMvc.perform(get("/places/{id}", placeId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value(originalName))
+                .andExpect(jsonPath("$.hasPendingEdit").value(false))
+                .andExpect(jsonPath("$.pendingEdit").doesNotExist());
+
+        // Foto nova fica pendente e escondida do público
+        uploadPhotos(placeId, nativoToken, 1).andExpect(status().isCreated())
+                .andExpect(jsonPath("$[0].pending").value(true));
+        mockMvc.perform(get("/places/{id}/images", placeId))
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // ADMIN vê a pendência; NATIVO e USUARIO não conseguem revisar
+        mockMvc.perform(get("/places/admin/pending-edits").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == %d)].pendingEdit.name".formatted(placeId)).value("Nome proposto pelo nativo"));
+        mockMvc.perform(get("/places/admin/pending-edits").header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/places/{id}/pending-edit", placeId).header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isForbidden());
+
+        // Recusa: mantém a versão aprovada e registra o motivo
+        mockMvc.perform(patch("/places/{id}/pending-edit", placeId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":false}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/places/{id}/pending-edit", placeId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":false,\"rejectionReason\":\"Nome sem fonte\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value(originalName))
+                .andExpect(jsonPath("$.hasPendingEdit").value(false))
+                .andExpect(jsonPath("$.pendingEditRejectionReason").value("Nome sem fonte"));
+        mockMvc.perform(get("/places/{id}/images", placeId).header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // Nova proposta e aprovação: os dados públicos mudam, o favorito continua ligado
+        mockMvc.perform(put("/places/{id}", placeId).header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(proposal))
+                .andExpect(status().isAccepted());
+        mockMvc.perform(patch("/places/{id}/pending-edit", placeId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Nome proposto pelo nativo"))
+                .andExpect(jsonPath("$.status").value("APROVADO"));
+        mockMvc.perform(patch("/places/{id}/pending-edit", placeId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"approve\":true}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/favorites/me").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(jsonPath("$[?(@.locId == %d)]".formatted(placeId)).exists());
+
+        // Dono não troca capa nem apaga foto publicada sozinho
+        long imageId = objectMapper.readTree(mockMvc.perform(get("/places/{id}/images", placeId))
+                .andReturn().getResponse().getContentAsString()).get(0).get("id").asLong();
+        mockMvc.perform(delete("/places/{id}/images/{img}", placeId, imageId).header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void adminCannotDemoteOrDeleteSelfNorRemoveTheLastAdmin() throws Exception {
+        Users admin = usersRepository.findByEmailIgnoreCase("admin@rotacultural.com").orElseThrow();
+        mockMvc.perform(patch("/user/{id}/role", admin.getIdUser()).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"USUARIO\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(delete("/user/{id}", admin.getIdUser()).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isConflict());
+
+        // Segundo ADMIN tenta rebaixar o primeiro quando só existem os dois: permitido;
+        // depois, o que sobrou não pode ser removido por ninguém.
+        String email = "admin2." + UUID.randomUUID() + "@example.com";
+        Users second = new Users();
+        second.setName("Segundo admin");
+        second.setEmail(email);
+        second.setPassword(admin.getPassword());
+        second.setRole(Role.ADMIN);
+        second = usersRepository.save(second);
+        String secondToken = loginAndGetToken(email, DEMO_PASSWORD);
+        long otherAdmins = usersRepository.findAll().stream().filter(u -> u.getRole() == Role.ADMIN).count();
+        assertThat(otherAdmins).isGreaterThanOrEqualTo(2);
+
+        // USUARIO e NATIVO não escalam privilégio
+        mockMvc.perform(patch("/user/{id}/role", usuarioSeed.getIdUser()).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/user/{id}/role", nativoSeed.getIdUser()).header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/user/{id}", usuarioSeed.getIdUser()).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Usuario\",\"email\":\"usuario@rotacultural.com\",\"role\":\"ADMIN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("USUARIO"));
+
+        mockMvc.perform(patch("/user/{id}/role", second.getIdUser()).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"USUARIO\"}"))
+                .andExpect(status().isOk());
+        // Token antigo do rebaixado perde o acesso imediatamente
+        mockMvc.perform(get("/user").header("Authorization", "Bearer " + secondToken))
+                .andExpect(status().isForbidden());
+        usersRepository.deleteById(second.getIdUser());
+
+        if (usersRepository.findAll().stream().filter(u -> u.getRole() == Role.ADMIN).count() == 1) {
+            Users other = new Users();
+            other.setName("Admin temporário");
+            other.setEmail("admin3." + UUID.randomUUID() + "@example.com");
+            other.setPassword(admin.getPassword());
+            other.setRole(Role.ADMIN);
+            other = usersRepository.save(other);
+            String otherToken = loginAndGetToken(other.getEmail(), DEMO_PASSWORD);
+            // Rebaixar o temporário deixaria só o admin seed: permitido. Rebaixar o seed pelo temporário também
+            // é permitido enquanto há dois; o teste do último admin usa o seed sozinho.
+            mockMvc.perform(patch("/user/{id}/role", other.getIdUser()).header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"USUARIO\"}"))
+                    .andExpect(status().isOk());
+            mockMvc.perform(patch("/user/{id}/role", admin.getIdUser()).header("Authorization", "Bearer " + otherToken)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"USUARIO\"}"))
+                    .andExpect(status().isForbidden());
+            usersRepository.deleteById(other.getIdUser());
+        }
+    }
+
+    @Test
+    void lastAdminCannotBeDemotedEvenByAnotherAdminSession() throws Exception {
+        // Simula um segundo token do mesmo ADMIN único tentando rebaixar a si mesmo e excluir-se.
+        Users admin = usersRepository.findByEmailIgnoreCase("admin@rotacultural.com").orElseThrow();
+        long admins = usersRepository.findAll().stream().filter(u -> u.getRole() == Role.ADMIN).count();
+        assertThat(admins).isEqualTo(1);
+        String otherSession = loginAndGetToken("admin@rotacultural.com", DEMO_PASSWORD);
+        mockMvc.perform(put("/user/{id}/role", admin.getIdUser()).header("Authorization", "Bearer " + otherSession)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"NATIVO\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").exists());
+        assertThat(usersRepository.findById(admin.getIdUser()).orElseThrow().getRole()).isEqualTo(Role.ADMIN);
+    }
+
+    @Test
+    void feedbackShouldIdentifyLocalNativeAndBlockOwnPlaceReview() throws Exception {
+        long placeId = createApprovedTestPlace(); // criado pelo ADMIN em Campinas/SP
+        mockMvc.perform(post("/feedbacks").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"locId\": %d, \"assessment\": 5}".formatted(placeId)))
+                .andExpect(status().isForbidden());
+
+        String email = "nativo.campinas." + UUID.randomUUID() + "@example.com";
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Nativa\",\"email\":\"" + email + "\",\"password\":\"Original@123\",\"requestNative\":true}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/user").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Nativa\",\"email\":\"" + email + "\",\"password\":\"Original@123\",\"requestNative\":true,\"city\":\"Campinas\",\"state\":\"sp\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value("USUARIO"))
+                .andExpect(jsonPath("$.state").value("SP"));
+        Users nativa = usersRepository.findByEmailIgnoreCase(email).orElseThrow();
+        String token = loginAndGetToken(email, "Original@123");
+        createTestFeedback(placeId, token);
+        mockMvc.perform(get("/feedbacks/place/{id}", placeId))
+                .andExpect(jsonPath("$[0].authorLocalNative").value(false))
+                .andExpect(jsonPath("$[0].authorRole").value("USUARIO"));
+
+        mockMvc.perform(patch("/user/{id}/role", nativa.getIdUser()).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"NATIVO\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/feedbacks/place/{id}", placeId))
+                .andExpect(jsonPath("$[0].authorLocalNative").value(true))
+                .andExpect(jsonPath("$[0].authorCity").value("Campinas"));
+        // NATIVO não troca a própria cidade para ganhar o selo em outro lugar
+        mockMvc.perform(put("/user/{id}", nativa.getIdUser()).header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Nativa\",\"email\":\"" + email + "\",\"city\":\"Salvador\",\"state\":\"BA\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void unknownRoutesShouldReturn404AndWrongMethods405WithoutOpeningPrivateRoutes() throws Exception {
+        mockMvc.perform(get("/rota-que-nao-existe")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+        mockMvc.perform(get("/rota-que-nao-existe").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/places/1/qualquer-coisa")).andExpect(status().isNotFound());
+        mockMvc.perform(delete("/categories")).andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/health")).andExpect(status().isMethodNotAllowed());
+        mockMvc.perform(delete("/auth/login")).andExpect(status().isMethodNotAllowed());
+        // Rotas privadas continuam protegidas
+        mockMvc.perform(get("/user")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/user").header("Authorization", "Bearer " + usuarioToken)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/trip/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/places/admin/pending-edits")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/trip/999999").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(result -> assertThat(result.getResponse().getStatus()).isIn(403, 404));
+        mockMvc.perform(post("/places").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(placePhotoRequest()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/feedbacks").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{bad json"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void automaticItineraryShouldSkipLodgingAndUnrequestedOsmFood() throws Exception {
+        String city = "Cidade Teste " + UUID.randomUUID().toString().substring(0, 8);
+        Categories lodging = categoriesRepository.findAll().stream()
+                .filter(c -> c.getName().equals("Hospedagem")).findFirst().orElseThrow();
+        long culture = createApprovedTestPlace();
+        var culturePlace = placesRepository.findById(culture).orElseThrow();
+        culturePlace.setCity(city);
+        placesRepository.save(culturePlace);
+        long hotel = createApprovedTestPlace();
+        var hotelPlace = placesRepository.findById(hotel).orElseThrow();
+        hotelPlace.setCity(city);
+        hotelPlace.setCategory(lodging);
+        placesRepository.save(hotelPlace);
+
+        MvcResult tripResult = mockMvc.perform(post("/trip").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"destination\":\"%s\",\"startDate\":\"2026-12-01\",\"endDate\":\"2026-12-02\",\"budget\":400.00,\"categoryIds\":[%d]}".formatted(city, defaultCategoryId)))
+                .andExpect(status().isCreated()).andReturn();
+        long tripId = objectMapper.readTree(tripResult.getResponse().getContentAsString()).get("id").asLong();
+        String body = mockMvc.perform(post("/itineraries/generate/{id}", tripId).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxPerDay\":3}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("\"locId\":" + culture).doesNotContain("\"locId\":" + hotel);
     }
 }

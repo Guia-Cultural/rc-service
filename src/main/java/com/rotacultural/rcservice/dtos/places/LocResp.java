@@ -48,4 +48,11 @@ public class LocResp {
     private String attribution;
     private String postalCode;
     private LocalDateTime lastSyncedAt;
+
+    // Moderação de alterações: a versão pública é a dos campos acima.
+    private boolean hasPendingEdit;
+    private LocalDateTime pendingEditSubmittedAt;
+    private String pendingEditRejectionReason;
+    // Proposta completa: só para o dono e o ADMIN (null para os demais).
+    private LocReq pendingEdit;
 }

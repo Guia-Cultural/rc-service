@@ -110,7 +110,9 @@ cp .env.example .env
 
 ## Catálogo automático
 
-O importador usa Wikidata, Wikipédia em português, Wikimedia Commons e OpenStreetMap. Os locais e as fotos trazem os créditos e as licenças nas respostas da API. As fotos do Commons são servidas pela Wikimedia. O catálogo exclui hotéis.
+O importador usa Wikidata, Wikipédia em português, Wikimedia Commons e OpenStreetMap. Os locais e as fotos trazem os créditos e as licenças nas respostas da API. As fotos do Commons são servidas pela Wikimedia.
+
+Restaurantes, cafés e hospedagens vêm do OpenStreetMap (uma consulta Overpass por cidade, só na sincronização semanal). Por cidade entram até 25 locais de gastronomia e 12 de hospedagem com nome, coordenadas e o cadastro mais completo (site, telefone, horário, endereço, cozinha, estrelas). Eles ficam públicos (`APROVADO`) sem foto e sem preço, com `source=openstreetmap`, `external_id=node/123` e licença ODbL. Duplicatas são detectadas pelo ID OSM, pela tag `wikidata` e por mesmo nome e categoria a até 150 m. Locais com `sync_locked` nunca são sobrescritos e nada é apagado.
 
 | Variável de ambiente | Uso |
 | --- | --- |
@@ -119,16 +121,18 @@ O importador usa Wikidata, Wikipédia em português, Wikimedia Commons e OpenStr
 | `CATALOG_MAX_PER_CITY` | Quantidade máxima de candidatos por cidade. Padrão `30`. |
 | `CATALOG_IMPORT_WITHOUT_PHOTO` | Padrão `false`. Com `true`, novos locais sem foto válida entram como `EM_AVALIACAO`. |
 | `CATALOG_OSM_ENRICHMENT` | Usa o Overpass para complementar endereço, horário e outros campos. Padrão `true`. |
+| `CATALOG_OSM_POIS` | Importa gastronomia e hospedagem do OpenStreetMap. Padrão `true`. |
+| `CATALOG_OVERPASS_FALLBACK_URL` | Segunda instância Overpass, usada quando a principal falha. Vazio desativa. |
 
 As demais propriedades `catalog.*` estão em `application.properties`. O limite `catalog.max-api-calls-per-run` inclui retentativas e, quando esgotado, pausa no checkpoint da cidade. Aumente o limite para retomar a mesma execução.
 
-Use `POST /catalog/sync/runs?dryRun=true` para simular ou `dryRun=false` para importar. Processe uma cidade por chamada a `POST /catalog/sync/runs/{id}/step` até `done: true`. Consulte o histórico em `GET /catalog/sync/runs` e o relatório em `GET /catalog/sync/runs/{id}`. Ao retomar, confira o `dryRun` da execução retornada.
+Use `POST /catalog/sync/runs?dryRun=true` para simular ou `dryRun=false` para importar. Processe uma cidade por chamada a `POST /catalog/sync/runs/{id}/step` até `done: true`. Consulte o histórico em `GET /catalog/sync/runs` e o relatório em `GET /catalog/sync/runs/{id}`. Ao retomar, confira o `dryRun` da execução retornada. Com o token, `trigger=SCHEDULE` ou `trigger=MANUAL` (padrão) fica gravado em `triggerSource`; com JWT de ADMIN o valor é sempre `ADMIN`. `GET /catalog/sync/status` devolve `lastRun`, `lastScheduledRun`, `nextScheduledRunAt` (ISO-8601 com `-03:00`) e `schedule`.
 
 ```sh
 java -jar target/rc-service-0.0.1-SNAPSHOT.jar --spring.main.web-application-type=none --catalog.import.run=true --catalog.import.dry-run=true --catalog.import.cities=Salvador,Paraty
 ```
 
-No GitHub Actions, defina as variáveis `ENABLE_CATALOG_SYNC=true` e `CATALOG_API_URL`, além do secret `CATALOG_SYNC_TOKEN` com o mesmo valor do backend. O agendamento importa às segundas-feiras às 06:00 UTC. A execução manual começa com a opção de simulação marcada.
+No GitHub Actions, defina as variáveis `ENABLE_CATALOG_SYNC=true` e `CATALOG_API_URL`, além do secret `CATALOG_SYNC_TOKEN` com o mesmo valor do backend. O agendamento importa aos domingos às 03:00 de Brasília (`0 6 * * 0` em UTC; mantenha `catalog.schedule-cron` igual). Antes da primeira chamada o workflow aquece a API em `/health` e repete chamadas com HTTP 409/429/502/503/504 com espera crescente. A execução manual importa de verdade, a menos que a opção de simulação seja marcada.
 
 ---
 

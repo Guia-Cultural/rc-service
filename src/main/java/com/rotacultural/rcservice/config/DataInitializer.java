@@ -80,6 +80,7 @@ public class DataInitializer implements CommandLineRunner {
             categories.put("praias", ensureCategory("Praias & Litoral"));
             categories.put("aventura", ensureCategory("Aventura & Trilhas"));
             categories.put("urbano", ensureCategory("Vida Urbana & Cultura"));
+            categories.put("hospedagem", ensureCategory("Hospedagem"));
         }
 
         if (bootstrapAdminEmail != null && !bootstrapAdminEmail.isBlank()

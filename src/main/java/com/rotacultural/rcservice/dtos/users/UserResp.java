@@ -18,5 +18,7 @@ public class UserResp {
     private Role role;
     private Boolean nativeRequested;
     private String bio;
+    private String city;
+    private String state;
     private LocalDateTime dateCreate;
 }

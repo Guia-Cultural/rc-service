@@ -2,6 +2,7 @@ package com.rotacultural.rcservice.services;
 
 import com.rotacultural.rcservice.dtos.places.LocReq;
 import com.rotacultural.rcservice.dtos.places.LocResp;
+import com.rotacultural.rcservice.dtos.places.PendingEditReviewReq;
 import com.rotacultural.rcservice.dtos.places.PlaceImageResp;
 import com.rotacultural.rcservice.dtos.places.PlaceStatusReq;
 import com.rotacultural.rcservice.entities.Categories;
@@ -38,9 +39,12 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.text.Normalizer;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -65,6 +69,7 @@ public class PlacesService {
     private final AuthService authService;
     private final StorageService storageService;
     private final MediaAccessService mediaAccessService;
+    private final JsonMapper jsonMapper;
 
     public PlacesService(
             PlacesRepository placesRepository,
@@ -76,7 +81,8 @@ public class PlacesService {
             ItineraryRepository itineraryRepository,
             AuthService authService,
             StorageService storageService,
-            MediaAccessService mediaAccessService
+            MediaAccessService mediaAccessService,
+            JsonMapper jsonMapper
     ) {
         this.placesRepository = placesRepository;
         this.categoriesRepository = categoriesRepository;
@@ -88,6 +94,7 @@ public class PlacesService {
         this.authService = authService;
         this.storageService = storageService;
         this.mediaAccessService = mediaAccessService;
+        this.jsonMapper = jsonMapper;
     }
 
     public LocResp create(LocReq req) {
@@ -172,18 +179,31 @@ public class PlacesService {
         return toResponse(place);
     }
 
+    /** Resultado da edição: pendingReview = true quando a alteração aguarda o ADMIN (HTTP 202). */
+    public record UpdateResult(LocResp place, boolean pendingReview) {
+    }
+
     @Transactional
-    public LocResp update(Long id, LocReq req) {
+    public UpdateResult update(Long id, LocReq req) {
         Places place = getPlaceForUpdate(id);
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
         validateCoordinates(req);
         Categories category = getCategory(req.getCatId());
+        Users currentUser = authService.getCurrentUser();
+
+        // Local já publicado: a alteração do dono vira uma proposta e a versão aprovada continua no ar.
+        if (currentUser.getRole() != Role.ADMIN && place.getStatus() == Status.APROVADO) {
+            place.setPendingChanges(writePendingChanges(req));
+            place.setPendingSubmittedAt(LocalDateTime.now());
+            place.setPendingRejectionReason(null);
+            lockCatalogSync(place);
+            return new UpdateResult(toResponse(placesRepository.save(place)), true);
+        }
 
         setCommonFields(place, req, category);
 
         // Não permite alteração indevida de criador ou autoprovação pelo NATIVO
-        Users currentUser = authService.getCurrentUser();
         if (currentUser.getRole() != Role.ADMIN) {
             if (place.getStatus() == Status.REJEITADO) {
                 place.setStatus(Status.EM_AVALIACAO);
@@ -198,7 +218,112 @@ public class PlacesService {
         }
 
         lockCatalogSync(place);
+        return new UpdateResult(toResponse(placesRepository.save(place)), false);
+    }
+
+    @Transactional(readOnly = true)
+    public List<LocResp> getPendingEdits() {
+        requireAdmin("Somente administradores podem revisar alterações");
+        return toResponses(placesRepository.findByPendingSubmittedAtIsNotNullOrderByPendingSubmittedAtAsc());
+    }
+
+    @Transactional
+    public LocResp reviewPendingEdit(Long id, PendingEditReviewReq req) {
+        requireAdmin("Somente administradores podem revisar alterações");
+        Places place = getPlaceForUpdate(id);
+        if (place.getPendingSubmittedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Este local não tem alteração aguardando revisão");
+        }
+        if (place.getCreateBy().getIdUser().equals(authService.getCurrentUser().getIdUser())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não pode revisar uma alteração sua");
+        }
+
+        List<PlaceImage> pendingImages = placeImageRepository.findByPlace_IdLocAndPendingTrue(id);
+        if (Boolean.TRUE.equals(req.getApprove())) {
+            if (place.getPendingChanges() != null) {
+                LocReq proposed = readPendingChanges(place.getPendingChanges());
+                setCommonFields(place, proposed, getCategory(proposed.getCatId()));
+            }
+            for (PlaceImage image : pendingImages) {
+                image.setPending(false);
+            }
+            if ((place.getCoverImage() == null || place.getCoverImage().isBlank()) && !pendingImages.isEmpty()) {
+                pendingImages.getFirst().setCover(true);
+                place.setCoverImage(pendingImages.getFirst().getUrl());
+            }
+            place.setPendingRejectionReason(null);
+        } else {
+            String reason = req.getRejectionReason() == null ? "" : req.getRejectionReason().trim();
+            if (reason.length() < 5) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe o motivo da recusa (mínimo de 5 caracteres)");
+            }
+            discardPendingImages(pendingImages);
+            place.setPendingRejectionReason(reason);
+        }
+
+        place.setPendingChanges(null);
+        place.setPendingSubmittedAt(null);
+        lockCatalogSync(place);
         return toResponse(placesRepository.save(place));
+    }
+
+    @Transactional
+    public void cancelPendingEdit(Long id) {
+        Places place = getPlaceForUpdate(id);
+        authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
+        if (place.getPendingSubmittedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Este local não tem alteração aguardando revisão");
+        }
+        discardPendingImages(placeImageRepository.findByPlace_IdLocAndPendingTrue(id));
+        place.setPendingChanges(null);
+        place.setPendingSubmittedAt(null);
+        placesRepository.save(place);
+    }
+
+    private void discardPendingImages(List<PlaceImage> pendingImages) {
+        List<String> urls = pendingImages.stream().map(PlaceImage::getUrl).toList();
+        placeImageRepository.deleteAll(pendingImages);
+        // Os arquivos só são apagados depois do commit.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                urls.forEach(storageService::delete);
+            }
+        });
+    }
+
+    private String writePendingChanges(LocReq req) {
+        LocReq proposed = new LocReq();
+        proposed.setName(req.getName().trim());
+        proposed.setDescription(req.getDescription().trim());
+        proposed.setCatId(req.getCatId());
+        proposed.setAddress(req.getAddress().trim());
+        proposed.setCity(req.getCity().trim());
+        proposed.setState(req.getState().trim());
+        proposed.setCountry(req.getCountry().trim());
+        proposed.setLatitude(req.getLatitude());
+        proposed.setLongitude(req.getLongitude());
+        proposed.setBusinessHours(req.getBusinessHours().trim());
+        proposed.setPrice(req.getPrice());
+        proposed.setEstimatedCost(req.getEstimatedCost());
+        proposed.setOfficialWebsite(trimToNull(req.getOfficialWebsite()));
+        proposed.setTicketLink(trimToNull(req.getTicketLink()));
+        proposed.setContact(trimToNull(req.getContact()));
+        return jsonMapper.writeValueAsString(proposed);
+    }
+
+    private LocReq readPendingChanges(String json) {
+        try {
+            return jsonMapper.readValue(json, LocReq.class);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Alteração pendente ilegível no local", ex);
+        }
+    }
+
+    private void requireAdmin(String message) {
+        if (!authService.isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, message);
+        }
     }
 
     @Transactional
@@ -289,7 +414,10 @@ public class PlacesService {
                 }
             }
         });
-        boolean shouldMarkCover = cover || place.getCoverImage() == null || place.getCoverImage().isBlank();
+        // Foto do dono para um local já publicado: aguarda o ADMIN e não vira capa antes disso.
+        boolean pendingReview = place.getStatus() == Status.APROVADO && !authService.isAdmin();
+        boolean shouldMarkCover = !pendingReview
+                && (cover || place.getCoverImage() == null || place.getCoverImage().isBlank());
 
         try {
             for (int i = 0; i < files.size(); i++) {
@@ -318,6 +446,7 @@ public class PlacesService {
                 image.setContentType(file.getContentType());
                 image.setSizeBytes(file.getSize());
                 image.setCover(isFirstCover);
+                image.setPending(pendingReview);
 
                 uploaded.add(toImageResponse(placeImageRepository.save(image), place.getStatus()));
             }
@@ -325,7 +454,12 @@ public class PlacesService {
             throw ex;
         }
 
+        if (pendingReview && place.getPendingSubmittedAt() == null) {
+            place.setPendingSubmittedAt(LocalDateTime.now());
+            place.setPendingRejectionReason(null);
+        }
         lockCatalogSync(place);
+        placesRepository.save(place);
         return uploaded;
     }
 
@@ -342,6 +476,13 @@ public class PlacesService {
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
         PlaceImage image = getPlaceImage(placeId, imageId);
+        if (image.isPending()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Esta foto ainda aguarda aprovação e não pode ser a capa");
+        }
+        if (place.getStatus() == Status.APROVADO && !authService.isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A capa de um local aprovado só pode ser trocada pelo administrador");
+        }
         List<PlaceImage> images = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
         setCover(place, images, image);
         lockCatalogSync(place);
@@ -354,7 +495,16 @@ public class PlacesService {
         authService.requireOwnerOrAdmin(place.getCreateBy().getIdUser());
 
         PlaceImage image = getPlaceImage(placeId, imageId);
-        if (placeImageRepository.countByPlace_IdLoc(placeId) <= MIN_IMAGES_PER_PLACE) {
+        if (image.isPending()) {
+            // Retirar uma foto que ainda não foi publicada não altera o local público.
+            discardPendingImages(List.of(image));
+            return;
+        }
+        if (place.getStatus() == Status.APROVADO && !authService.isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Fotos de um local aprovado só podem ser removidas pelo administrador");
+        }
+        if (placeImageRepository.countByPlace_IdLocAndPendingFalse(placeId) <= MIN_IMAGES_PER_PLACE) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "O local precisa manter pelo menos 1 foto. Envie outra foto antes de excluir esta."
@@ -367,7 +517,8 @@ public class PlacesService {
         lockCatalogSync(place);
 
         if (wasCover) {
-            List<PlaceImage> remaining = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId);
+            List<PlaceImage> remaining = placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(placeId)
+                    .stream().filter(img -> !img.isPending()).toList();
             setCover(place, remaining, remaining.getFirst());
         }
 
@@ -406,16 +557,27 @@ public class PlacesService {
 
     private void setCover(Places place, List<PlaceImage> images, PlaceImage coverImage) {
         for (PlaceImage image : images) {
+            if (image.isPending()) {
+                continue;
+            }
             image.setCover(image.getIdImage().equals(coverImage.getIdImage()));
         }
         place.setCoverImage(coverImage.getUrl());
     }
 
     private List<PlaceImageResp> listImageResponses(Places place) {
+        boolean canSeePending = canSeePending(place, authService.getOptionalCurrentUser());
         return placeImageRepository.findByPlace_IdLocOrderByCoverDescDateCreateAsc(place.getIdLoc())
                 .stream()
+                .filter(image -> canSeePending || !image.isPending())
                 .map(image -> toImageResponse(image, place.getStatus()))
                 .toList();
+    }
+
+    /** Proposta de alteração e fotos pendentes: só o dono do local e o ADMIN enxergam. */
+    private boolean canSeePending(Places place, Optional<Users> viewer) {
+        return viewer.isPresent() && (viewer.get().getRole() == Role.ADMIN
+                || place.getCreateBy().getIdUser().equals(viewer.get().getIdUser()));
     }
 
     private void ensureCanViewPlace(Places place) {
@@ -603,6 +765,7 @@ public class PlacesService {
         }
 
         List<Long> placeIds = places.stream().map(Places::getIdLoc).toList();
+        Optional<Users> viewer = authService.getOptionalCurrentUser();
 
         // Carrega imagens e métricas de avaliação em lote para eliminar consultas N+1 nas listagens
         Map<Long, List<PlaceImageResp>> imagesByPlaceId = new HashMap<>();
@@ -611,8 +774,15 @@ public class PlacesService {
             statusByPlaceId.put(place.getIdLoc(), place.getStatus());
         }
 
+        Map<Long, Places> placeById = new HashMap<>();
+        for (Places place : places) {
+            placeById.put(place.getIdLoc(), place);
+        }
         for (PlaceImage image : placeImageRepository.findByPlace_IdLocInOrderByCoverDescDateCreateAsc(placeIds)) {
             Long placeId = image.getPlace().getIdLoc();
+            if (image.isPending() && !canSeePending(placeById.get(placeId), viewer)) {
+                continue;
+            }
             Status placeStatus = statusByPlaceId.getOrDefault(placeId, Status.EM_AVALIACAO);
             imagesByPlaceId
                     .computeIfAbsent(placeId, ignored -> new ArrayList<>())
@@ -660,12 +830,21 @@ public class PlacesService {
             response.setAttribution(place.getAttribution());
             response.setPostalCode(place.getPostalCode());
             response.setLastSyncedAt(place.getLastSyncedAt());
+            if (canSeePending(place, viewer)) {
+                response.setHasPendingEdit(place.getPendingSubmittedAt() != null);
+                response.setPendingEditSubmittedAt(place.getPendingSubmittedAt());
+                response.setPendingEditRejectionReason(place.getPendingRejectionReason());
+                if (place.getPendingChanges() != null) {
+                    response.setPendingEdit(readPendingChanges(place.getPendingChanges()));
+                }
+            }
 
             List<PlaceImageResp> imageResps = imagesByPlaceId.getOrDefault(place.getIdLoc(), Collections.emptyList());
             response.setImages(imageResps);
 
-            if ((response.getCoverImage() == null || response.getCoverImage().isBlank()) && !imageResps.isEmpty()) {
-                response.setCoverImage(imageResps.get(0).getUrl());
+            if (response.getCoverImage() == null || response.getCoverImage().isBlank()) {
+                imageResps.stream().filter(img -> !img.isPending()).findFirst()
+                        .ifPresent(img -> response.setCoverImage(img.getUrl()));
             }
 
             RatingStats stats = statsByPlaceId.get(place.getIdLoc());
@@ -690,7 +869,10 @@ public class PlacesService {
         PlaceImageResp resp = new PlaceImageResp();
         resp.setId(image.getIdImage());
         resp.setPlaceId(image.getPlace().getIdLoc());
-        resp.setUrl(mediaAccessService.toAccessibleUrl(image.getUrl(), placeStatus));
+        // Foto pendente usa URL assinada e temporária, como as de locais ainda não aprovados.
+        Status accessStatus = image.isPending() ? Status.EM_AVALIACAO : placeStatus;
+        resp.setUrl(mediaAccessService.toAccessibleUrl(image.getUrl(), accessStatus));
+        resp.setPending(image.isPending());
         resp.setOriginalName(image.getOriginalName());
         resp.setContentType(image.getContentType());
         resp.setSizeBytes(image.getSizeBytes());

@@ -135,6 +135,8 @@ public class AuthService {
         response.setRole(user.getRole());
         response.setNativeRequested(Boolean.TRUE.equals(user.getNativeRequested()));
         response.setBio(user.getBio());
+        response.setCity(user.getCity());
+        response.setState(user.getState());
         response.setDateCreate(user.getDateCreate());
         return response;
     }

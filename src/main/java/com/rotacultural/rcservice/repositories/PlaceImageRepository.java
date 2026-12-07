@@ -17,5 +17,11 @@ public interface PlaceImageRepository extends JpaRepository<PlaceImage, Long> {
 
     long countByPlace_IdLoc(Long idLoc);
 
+    long countByPlace_IdLocAndPendingFalse(Long idLoc);
+
+    List<PlaceImage> findByPlace_IdLocAndPendingTrue(Long idLoc);
+
+    boolean existsByUrlAndPendingTrue(String url);
+
     void deleteByPlace_IdLoc(Long idLoc);
 }
