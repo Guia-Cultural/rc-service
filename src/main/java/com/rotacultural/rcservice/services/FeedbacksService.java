@@ -51,6 +51,13 @@ public class FeedbacksService {
             );
         }
 
+        if (place.getCreateBy().getIdUser().equals(currentUser.getIdUser())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não pode avaliar um local cadastrado por você"
+            );
+        }
+
         if (feedbacksRepository.existsByUser_IdUserAndPlaces_IdLoc(currentUser.getIdUser(), req.getLocId())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
@@ -77,6 +84,16 @@ public class FeedbacksService {
 
     @Transactional(readOnly = true)
     public List<FeedbacksResp> getByPlace(Long locId) {
+        Places place = getPlace(locId);
+        if (place.getStatus() != Status.APROVADO) {
+            // Local fora do ar: as avaliações também ficam restritas ao dono e ao ADMIN.
+            var user = authService.getOptionalCurrentUser();
+            boolean allowed = user.isPresent() && (user.get().getRole() == Role.ADMIN
+                    || place.getCreateBy().getIdUser().equals(user.get().getIdUser()));
+            if (!allowed) {
+                throw new EntityNotFoundException("Local não encontrado");
+            }
+        }
         return feedbacksRepository.findByPlaces_IdLocOrderByDateCreateDesc(locId)
                 .stream()
                 .map(this::toResponse)
@@ -133,6 +150,28 @@ public class FeedbacksService {
         response.setAssessment(feedback.getAssessment());
         response.setCommentary(feedback.getCommentary());
         response.setDateCreate(feedback.getDateCreate());
+
+        Users author = feedback.getUser();
+        Places place = feedback.getPlaces();
+        response.setAuthorRole(author.getRole());
+        response.setAuthorCity(author.getCity());
+        response.setAuthorState(author.getState());
+        response.setAuthorLocalNative(author.getRole() == Role.NATIVO
+                && author.getCity() != null && author.getState() != null
+                && sameText(author.getCity(), place.getCity())
+                && sameText(author.getState(), place.getState()));
         return response;
+    }
+
+    private boolean sameText(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        return stripAccents(a).equalsIgnoreCase(stripAccents(b));
+    }
+
+    private String stripAccents(String value) {
+        String decomposed = java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{M}+", "");
     }
 }
