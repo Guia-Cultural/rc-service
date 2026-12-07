@@ -18,7 +18,15 @@ class MigrationIntegrationTests {
     @Test
     void mysqlMigrationsShouldValidateHibernateAndPreserveDataOnRestart() {
         // O contexto só inicia se o schema SQL for compatível com todas as entidades.
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("3");
+        assertThat(jdbc.queryForList("""
+                SELECT CONSTRAINT_NAME
+                FROM information_schema.REFERENTIAL_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'place_reports'
+                  AND DELETE_RULE = 'CASCADE'
+                """, String.class))
+                .containsExactlyInAnyOrder("fk_place_reports_place", "fk_place_reports_user");
         String marker = "Auditoria de migração";
         jdbc.update("INSERT INTO categories (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM categories WHERE name = ?)",
                 marker, marker);

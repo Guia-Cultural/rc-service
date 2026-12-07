@@ -45,7 +45,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -799,6 +801,184 @@ class MvpIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].city").value("Salvador"));
+    }
+
+    @Test
+    void tripPlanShouldRoundTripAndCheckOptionsAndOwnership() throws Exception {
+        String plan = """
+                {
+                  "destination": "São Paulo", "startDate": "2026-12-01", "endDate": "2026-12-03",
+                  "budget": 460.50, "state": "SP", "groupType": "Família", "pace": "Equilibrado",
+                  "budgetProfile": "Econômico", "stayType": "hotel", "stayOption": "hotel-centro",
+                  "meals": ["Café da manhã", "Janta"],
+                  "foodPreferences": ["Comida local", "Comida de rua", "Cafeterias", "Lanchonetes",
+                                      "Bares", "Restaurantes", "Comida típica"],
+                  "transports": ["Metrô", "A pé"],
+                  "costLodging": 200.50, "costFood": 120, "costTickets": 90, "costTransport": 50
+                }
+                """;
+        String updatedPlan = """
+                {
+                  "destination": "Rio de Janeiro", "startDate": "2026-12-10", "endDate": "2026-12-14",
+                  "budget": 600.25, "state": "RJ", "groupType": "Casal", "pace": "Intenso",
+                  "budgetProfile": "Sem preocupações", "stayType": "pousada", "stayOption": "pousada-praia",
+                  "meals": ["Almoço", "Café da tarde"], "foodPreferences": [],
+                  "transports": ["Ônibus", "Aplicativo"],
+                  "costLodging": 300, "costFood": 150, "costTickets": 0, "costTransport": 150.25
+                }
+                """;
+
+        MvcResult created = mockMvc.perform(post("/trip").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(plan))
+                .andExpect(status().isCreated())
+                .andExpect(content().json(plan))
+                .andReturn();
+        long id = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(get("/trip/{id}", id).header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isOk())
+                .andExpect(content().json(plan))
+                .andExpect(jsonPath("$.meals[0]").value("Café da manhã"));
+
+        mockMvc.perform(put("/trip/{id}", id).header("Authorization", "Bearer " + nativoToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(updatedPlan))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/trip/{id}", id).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(updatedPlan))
+                .andExpect(status().isOk())
+                .andExpect(content().json(updatedPlan));
+
+        mockMvc.perform(put("/trip/{id}", id).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(updatedPlan.replace("Ônibus", "Avião")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Opção inválida em Transporte"));
+        mockMvc.perform(post("/trip").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(plan.replace("\"SP\"", "\"XX\"")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Opção inválida em UF"));
+        mockMvc.perform(post("/trip").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(plan.replace("200.50", "-1")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.costLodging").value("O custo de hospedagem não pode ser negativo"));
+
+        mockMvc.perform(get("/trip/{id}", id).header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isOk())
+                .andExpect(content().json(updatedPlan))
+                .andExpect(jsonPath("$.foodPreferences.length()").value(0));
+    }
+
+    @Test
+    void myFeedbacksShouldRequireAuthenticationAndReturnOnlyMineNewestFirst() throws Exception {
+        mockMvc.perform(get("/feedbacks/me")).andExpect(status().isUnauthorized());
+
+        long firstPlace = createApprovedTestPlace();
+        long secondPlace = createApprovedTestPlace();
+        long first = createTestFeedback(firstPlace, usuarioToken);
+        long second = createTestFeedback(secondPlace, usuarioToken);
+        long other = createTestFeedback(firstPlace, nativoToken);
+
+        mockMvc.perform(get("/feedbacks/me").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(second))
+                .andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[*].id", not(hasItem((int) other))))
+                .andExpect(jsonPath("$[*].userId", everyItem(is(usuarioSeed.getIdUser().intValue()))));
+        mockMvc.perform(get("/feedbacks/{id}", other)).andExpect(status().isOk());
+    }
+
+    @Test
+    void reportsShouldApplyRulesForOwnerAndAdmin() throws Exception {
+        long pendingPlace = createPlaceForPhotos(adminToken);
+        long place = createApprovedTestPlace();
+        String request = """
+                {"locId": %d, "reason": "INFORMACAO_INCORRETA", "details": "Horário desatualizado"}
+                """;
+        String resolve = """
+                {"status": "RESOLVIDA", "adminNote": "Horário corrigido"}
+                """;
+
+        mockMvc.perform(post("/reports").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(request.formatted(-1)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/reports").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(request.formatted(pendingPlace)))
+                .andExpect(status().isBadRequest());
+        MvcResult created = mockMvc.perform(post("/reports").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(request.formatted(place)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.locId").value(place))
+                .andExpect(jsonPath("$.placeName").isNotEmpty())
+                .andExpect(jsonPath("$.userId").value(usuarioSeed.getIdUser().intValue()))
+                .andExpect(jsonPath("$.userName").value(usuarioSeed.getName()))
+                .andExpect(jsonPath("$.reason").value("INFORMACAO_INCORRETA"))
+                .andExpect(jsonPath("$.details").value("Horário desatualizado"))
+                .andExpect(jsonPath("$.status").value("ABERTA"))
+                .andExpect(jsonPath("$.dateCreate").isNotEmpty())
+                .andExpect(jsonPath("$.dateResolved").doesNotExist())
+                .andReturn();
+        long reportId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(post("/reports").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(request.formatted(place)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/reports").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/reports/{id}", reportId).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(resolve))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/reports/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/reports/me").header("Authorization", "Bearer " + nativoToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", not(hasItem((int) reportId))));
+
+        mockMvc.perform(get("/reports").param("status", "ABERTA").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem((int) reportId)));
+        mockMvc.perform(get("/reports").param("status", "INVALIDO").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/reports/{id}", reportId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ABERTA\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/reports/{id}", reportId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(resolve))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVIDA"))
+                .andExpect(jsonPath("$.adminNote").value("Horário corrigido"))
+                .andExpect(jsonPath("$.dateResolved").isNotEmpty());
+
+        mockMvc.perform(get("/reports").param("status", "ABERTA").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", not(hasItem((int) reportId))));
+        mockMvc.perform(get("/reports/me").header("Authorization", "Bearer " + usuarioToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(reportId))
+                .andExpect(jsonPath("$[0].status").value("RESOLVIDA"));
+        mockMvc.perform(post("/reports").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(request.formatted(place)))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(delete("/places/{id}", place).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/reports").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].locId", not(hasItem((int) place))));
+    }
+
+    private long createApprovedTestPlace() throws Exception {
+        long id = createPlaceForPhotos(adminToken);
+        var place = placesRepository.findById(id).orElseThrow();
+        place.setStatus(Status.APROVADO);
+        placesRepository.save(place);
+        return id;
+    }
+
+    private long createTestFeedback(long placeId, String token) throws Exception {
+        MvcResult created = mockMvc.perform(post("/feedbacks").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"locId\": %d, \"assessment\": 4}".formatted(placeId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
     }
 
     private long createPlaceForPhotos(String token) throws Exception {

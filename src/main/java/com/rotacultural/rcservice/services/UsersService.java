@@ -13,6 +13,7 @@ import com.rotacultural.rcservice.repositories.FavoritesRepository;
 import com.rotacultural.rcservice.repositories.FeedbacksRepository;
 import com.rotacultural.rcservice.repositories.ItineraryRepository;
 import com.rotacultural.rcservice.repositories.PlaceImageRepository;
+import com.rotacultural.rcservice.repositories.PlaceReportsRepository;
 import com.rotacultural.rcservice.repositories.PlacesRepository;
 import com.rotacultural.rcservice.repositories.PreferencesRepository;
 import com.rotacultural.rcservice.repositories.TripsRepository;
@@ -34,6 +35,7 @@ public class UsersService {
     private final AuthService authService;
     private final FavoritesRepository favoritesRepository;
     private final FeedbacksRepository feedbacksRepository;
+    private final PlaceReportsRepository reportsRepository;
     private final PreferencesRepository preferencesRepository;
     private final ItineraryRepository itineraryRepository;
     private final TripsRepository tripsRepository;
@@ -46,6 +48,7 @@ public class UsersService {
             AuthService authService,
             FavoritesRepository favoritesRepository,
             FeedbacksRepository feedbacksRepository,
+            PlaceReportsRepository reportsRepository,
             PreferencesRepository preferencesRepository,
             ItineraryRepository itineraryRepository,
             TripsRepository tripsRepository,
@@ -57,6 +60,7 @@ public class UsersService {
         this.authService = authService;
         this.favoritesRepository = favoritesRepository;
         this.feedbacksRepository = feedbacksRepository;
+        this.reportsRepository = reportsRepository;
         this.preferencesRepository = preferencesRepository;
         this.itineraryRepository = itineraryRepository;
         this.tripsRepository = tripsRepository;
@@ -173,6 +177,7 @@ public class UsersService {
 
         favoritesRepository.deleteByUser_IdUser(id);
         feedbacksRepository.deleteByUser_IdUser(id);
+        reportsRepository.deleteByUser_IdUser(id);
 
         List<Trips> trips = tripsRepository.findByUser_IdUserOrderByDateCreateDesc(id);
         for (Trips trip : trips) {
@@ -186,6 +191,7 @@ public class UsersService {
             Long locId = place.getIdLoc();
             favoritesRepository.deleteByPlace_IdLoc(locId);
             feedbacksRepository.deleteByPlaces_IdLoc(locId);
+            reportsRepository.deleteByPlace_IdLoc(locId);
             itineraryRepository.deleteByLocale_IdLoc(locId);
             placeImageRepository.deleteByPlace_IdLoc(locId);
             placesRepository.delete(place);
@@ -210,17 +216,7 @@ public class UsersService {
 
             List<TripResp> trips = tripsRepository.findByUser_IdUserOrderByDateCreateDesc(user.getIdUser())
                     .stream()
-                    .map(trip -> {
-                        TripResp tripResp = new TripResp();
-                        tripResp.setId(trip.getIdTrip());
-                        tripResp.setUserId(user.getIdUser());
-                        tripResp.setDestination(trip.getDestination());
-                        tripResp.setStartDate(trip.getStartDate());
-                        tripResp.setEndDate(trip.getEndDate());
-                        tripResp.setBudget(trip.getBudget());
-                        tripResp.setDateCreate(trip.getDateCreate());
-                        return tripResp;
-                    })
+                    .map(TripResp::new)
                     .toList();
 
             response.setTrips(trips);

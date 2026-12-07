@@ -5,6 +5,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -34,6 +36,46 @@ public class Trips {
 
     @Column(precision = 10, scale = 2)
     private BigDecimal budget;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(length = 2)
+    private String state;
+
+    @Column(length = 20)
+    private String groupType;
+
+    @Column(length = 20)
+    private String pace;
+
+    @Column(length = 30)
+    private String budgetProfile;
+
+    @Column(length = 20)
+    private String stayType;
+
+    @Column(length = 80)
+    private String stayOption;
+
+    @Column(length = 120)
+    private String meals;
+
+    @Column(length = 300)
+    private String foodPreferences;
+
+    @Column(length = 200)
+    private String transports;
+
+    @Column(precision = 10, scale = 2)
+    private BigDecimal costLodging;
+
+    @Column(precision = 10, scale = 2)
+    private BigDecimal costFood;
+
+    @Column(precision = 10, scale = 2)
+    private BigDecimal costTickets;
+
+    @Column(precision = 10, scale = 2)
+    private BigDecimal costTransport;
 
     @CreationTimestamp
     @Column(name = "date_create", nullable = false, updatable = false)

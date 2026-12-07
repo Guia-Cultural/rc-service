@@ -84,6 +84,15 @@ public class FeedbacksService {
     }
 
     @Transactional(readOnly = true)
+    public List<FeedbacksResp> getMine() {
+        Long userId = authService.getCurrentUser().getIdUser();
+        return feedbacksRepository.findByUser_IdUserOrderByDateCreateDescIdFeedDesc(userId)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public FeedbacksResp getById(Long id) {
         return toResponse(getFeedback(id));
     }

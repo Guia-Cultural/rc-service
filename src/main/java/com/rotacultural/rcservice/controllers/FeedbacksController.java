@@ -33,6 +33,11 @@ public class FeedbacksController {
         return ResponseEntity.ok(feedbacksService.getByPlace(locId));
     }
 
+    @GetMapping("/me")
+    public ResponseEntity<?> readMine() {
+        return ResponseEntity.ok(feedbacksService.getMine());
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<?> readById(@PathVariable Long id) {
         return ResponseEntity.ok(feedbacksService.getById(id));
