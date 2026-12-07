@@ -52,9 +52,10 @@ public class PlacesController {
             @RequestParam(required = false) Long catId,
             @RequestParam(required = false) Price price,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "12") int size
+            @RequestParam(defaultValue = "12") int size,
+            @RequestParam(defaultValue = "recent") String sort
     ) {
-        return ResponseEntity.ok(placesService.getPublicPlacesPaged(q, city, state, catId, price, page, size));
+        return ResponseEntity.ok(placesService.getPublicPlacesPaged(q, city, state, catId, price, page, size, sort));
     }
 
     @GetMapping("/my")
