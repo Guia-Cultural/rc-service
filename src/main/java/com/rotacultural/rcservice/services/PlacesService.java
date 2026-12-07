@@ -6,6 +6,7 @@ import com.rotacultural.rcservice.dtos.places.PendingEditReviewReq;
 import com.rotacultural.rcservice.dtos.places.PlaceImageResp;
 import com.rotacultural.rcservice.dtos.places.PlaceStatusReq;
 import com.rotacultural.rcservice.entities.Categories;
+import com.rotacultural.rcservice.entities.Feedbacks;
 import com.rotacultural.rcservice.entities.PlaceImage;
 import com.rotacultural.rcservice.entities.Places;
 import com.rotacultural.rcservice.entities.Users;
@@ -27,10 +28,11 @@ import jakarta.persistence.EntityNotFoundException;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Order;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -139,22 +141,68 @@ public class PlacesService {
             Long catId,
             Price price,
             int page,
-            int size
+            int size,
+            String sort
     ) {
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), 50);
 
-        PageRequest pageable = PageRequest.of(
-                safePage,
-                safeSize,
-                Sort.by(Sort.Direction.DESC, "dateCreate", "idLoc")
-        );
+        if (!List.of("recent", "nota", "az", "free").contains(sort)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ordenação inválida");
+        }
+        // O ORDER BY pertence à consulta SQL, antes de LIMIT/OFFSET, em todo o catálogo filtrado.
+        PageRequest pageable = PageRequest.of(safePage, safeSize);
         Page<Places> pageResult = placesRepository.findAll(
-                buildPublicPlacesSpec(q, city, state, catId, price),
+                buildPublicPlacesSpec(q, city, state, catId, price).and(publicCatalogOrder(sort)),
                 pageable
         );
         List<LocResp> content = toResponses(pageResult.getContent());
         return new PageImpl<>(content, pageResult.getPageable(), pageResult.getTotalElements());
+    }
+
+    private Specification<Places> publicCatalogOrder(String sort) {
+        return (root, query, cb) -> {
+            // A consulta de contagem usa apenas os filtros; não precisa de subconsultas nem ordenação.
+            if (query.getResultType() == Long.class || query.getResultType() == long.class) {
+                return cb.conjunction();
+            }
+            Subquery<Integer> photo = query.subquery(Integer.class);
+            var image = photo.from(PlaceImage.class);
+            // As fotos reais entram por upload validado ou pela importação Wikimedia. Capas soltas,
+            // assets de categoria e placeholders não demonstram que o local tem uma foto própria.
+            photo.select(cb.literal(1)).where(
+                    cb.equal(image.get("place"), root),
+                    cb.isFalse(image.get("pending")),
+                    cb.or(cb.like(image.get("url"), "/uploads/places/%"),
+                            cb.like(image.get("url"), "https://upload.wikimedia.org/%"),
+                            cb.like(image.get("url"), "https://thumb.wikimedia.org/%"))
+            );
+            List<Order> orders = new ArrayList<>();
+            orders.add(cb.asc(cb.<Integer>selectCase().when(cb.exists(photo), 0).otherwise(1)));
+            if ("az".equals(sort)) {
+                orders.add(cb.asc(cb.lower(root.get("name"))));
+            } else if ("recent".equals(sort)) {
+                orders.add(cb.desc(root.get("dateCreate")));
+            } else {
+                if ("free".equals(sort)) {
+                    orders.add(cb.asc(cb.<Price, Integer>selectCase(root.get("price"))
+                            .when(Price.GRATUITO, 0).when(Price.BARATO, 1)
+                            .when(Price.MODERADO, 2).when(Price.CARO, 3).otherwise(9)));
+                }
+                Subquery<Double> rating = query.subquery(Double.class);
+                var feedback = rating.from(Feedbacks.class);
+                rating.select(cb.avg(feedback.get("assessment")))
+                        .where(cb.equal(feedback.get("places"), root));
+                orders.add(cb.desc(cb.function("round", Double.class, cb.coalesce(rating, 0.0), cb.literal(1))));
+                Subquery<Long> reviews = query.subquery(Long.class);
+                var review = reviews.from(Feedbacks.class);
+                reviews.select(cb.count(review)).where(cb.equal(review.get("places"), root));
+                orders.add(cb.desc(reviews));
+            }
+            orders.add(cb.asc(root.get("idLoc")));
+            query.orderBy(orders);
+            return cb.conjunction();
+        };
     }
 
     @Transactional(readOnly = true)
