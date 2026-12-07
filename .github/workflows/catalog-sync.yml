@@ -58,8 +58,10 @@ jobs:
 
           request() {
             local path=$1 code attempt
-            local delays=(5 15 30 60)
-            for attempt in 1 2 3 4 5; do
+            # Um passo de cidade grande pode passar dos 240 s do ingress; o servidor termina o passo
+            # sozinho (lease de 10 min) e responde 409 enquanto isso. As esperas somam cerca de 9 min.
+            local delays=(5 15 30 60 60 90 90 180)
+            for attempt in 1 2 3 4 5 6 7 8 9; do
               code=$(curl --silent --show-error --connect-timeout 20 --max-time 240 \
                 --request POST --header "X-Catalog-Sync-Token: $CATALOG_SYNC_TOKEN" \
                 --output "$response" --write-out '%{http_code}' "$base_url$path") || code=000
@@ -67,7 +69,7 @@ jobs:
                 200|201) return 0 ;;
                 401|403) echo "Acesso ao catálogo negado (HTTP $code)." >&2; return 1 ;;
                 409|429|502|503|504|000)
-                  if (( attempt < 5 )); then
+                  if (( attempt < 9 )); then
                     echo "Catálogo respondeu HTTP $code; nova tentativa em ${delays[attempt - 1]} s."
                     sleep "${delays[attempt - 1]}"
                   fi ;;
