@@ -1,6 +1,7 @@
 package com.rotacultural.rcservice.dtos.users;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -10,7 +11,8 @@ public class PasswordChangeReq {
     @NotBlank
     private String currentPassword;
 
-    @NotBlank
-    @Size(min = 8, max = 100)
+    @NotBlank(message = "A senha é obrigatória")
+    @Size(min = PasswordPolicy.MIN, max = PasswordPolicy.MAX, message = PasswordPolicy.SIZE_MESSAGE)
+    @Pattern(regexp = PasswordPolicy.REGEX, message = PasswordPolicy.MESSAGE)
     private String newPassword;
 }

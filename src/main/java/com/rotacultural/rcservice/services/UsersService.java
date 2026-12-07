@@ -92,6 +92,7 @@ public class UsersService {
         Users user = new Users();
         user.setName(req.getName().trim());
         user.setEmail(email);
+        checkPasswordBytes(req.getPassword());
         user.setPassword(passwordEncoder.encode(req.getPassword()));
         user.setCep(req.getCep());
         // Fluxo seguro: toda conta pública inicia como USUARIO; solicitação de NATIVO aguarda aprovação do ADMIN
@@ -163,6 +164,7 @@ public class UsersService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A nova senha deve ser diferente da atual");
         }
 
+        checkPasswordBytes(req.getNewPassword());
         user.setPassword(passwordEncoder.encode(req.getNewPassword()));
         usersRepository.save(user);
     }
@@ -243,5 +245,13 @@ public class UsersService {
 
     private UserResp toResponse(Users user) {
         return authService.toUserResponse(user);
+    }
+
+    // O BCrypt só aceita até 72 bytes; letras acentuadas ocupam 2 bytes em UTF-8.
+    private void checkPasswordBytes(String password) {
+        if (password != null && password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A senha é longa demais: use até 72 caracteres sem acento");
+        }
     }
 }
