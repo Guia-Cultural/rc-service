@@ -132,6 +132,14 @@ public class RecommendationsService {
 
             boolean matchesPreference = place.getCategory() != null
                     && safeCategoryIds.contains(place.getCategory().getIdCat());
+            // Hospedagem não é parada de passeio; restaurantes do OpenStreetMap só entram
+            // quando o viajante escolheu a categoria de gastronomia.
+            if (place.getCategory() != null && "Hospedagem".equals(place.getCategory().getName())) {
+                continue;
+            }
+            if ("openstreetmap".equals(place.getSource()) && !matchesPreference) {
+                continue;
+            }
 
             LocResp locResp = placesService.toResponse(place);
             int score = 0;

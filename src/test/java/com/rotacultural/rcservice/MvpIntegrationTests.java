@@ -1343,4 +1343,30 @@ class MvpIntegrationTests {
                         .contentType(MediaType.APPLICATION_JSON).content("{bad json"))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void automaticItineraryShouldSkipLodgingAndUnrequestedOsmFood() throws Exception {
+        String city = "Cidade Teste " + UUID.randomUUID().toString().substring(0, 8);
+        Categories lodging = categoriesRepository.findAll().stream()
+                .filter(c -> c.getName().equals("Hospedagem")).findFirst().orElseThrow();
+        long culture = createApprovedTestPlace();
+        var culturePlace = placesRepository.findById(culture).orElseThrow();
+        culturePlace.setCity(city);
+        placesRepository.save(culturePlace);
+        long hotel = createApprovedTestPlace();
+        var hotelPlace = placesRepository.findById(hotel).orElseThrow();
+        hotelPlace.setCity(city);
+        hotelPlace.setCategory(lodging);
+        placesRepository.save(hotelPlace);
+
+        MvcResult tripResult = mockMvc.perform(post("/trip").header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"destination\":\"%s\",\"startDate\":\"2026-12-01\",\"endDate\":\"2026-12-02\",\"budget\":400.00,\"categoryIds\":[%d]}".formatted(city, defaultCategoryId)))
+                .andExpect(status().isCreated()).andReturn();
+        long tripId = objectMapper.readTree(tripResult.getResponse().getContentAsString()).get("id").asLong();
+        String body = mockMvc.perform(post("/itineraries/generate/{id}", tripId).header("Authorization", "Bearer " + usuarioToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxPerDay\":3}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("\"locId\":" + culture).doesNotContain("\"locId\":" + hotel);
+    }
 }
