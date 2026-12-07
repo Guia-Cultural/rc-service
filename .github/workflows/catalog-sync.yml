@@ -22,7 +22,7 @@ jobs:
   sync:
     if: vars.ENABLE_CATALOG_SYNC == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     env:
       CATALOG_API_URL: "${{ vars.CATALOG_API_URL }}"
       CATALOG_SYNC_TOKEN: "${{ secrets.CATALOG_SYNC_TOKEN }}"
