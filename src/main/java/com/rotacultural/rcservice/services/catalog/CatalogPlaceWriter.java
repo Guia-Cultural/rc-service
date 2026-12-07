@@ -194,13 +194,7 @@ class CatalogPlaceWriter {
         if (place.lat() == null || place.lon() == null) {
             return true;
         }
-        double firstLat = Math.toRadians(place.lat().doubleValue());
-        double secondLat = Math.toRadians(latitude.doubleValue());
-        double deltaLat = secondLat - firstLat;
-        double deltaLon = Math.toRadians(longitude.subtract(place.lon()).doubleValue());
-        double a = Math.pow(Math.sin(deltaLat / 2), 2)
-                + Math.cos(firstLat) * Math.cos(secondLat) * Math.pow(Math.sin(deltaLon / 2), 2);
-        return 12_742_000 * Math.asin(Math.sqrt(Math.min(a, 1))) <= 300;
+        return CatalogText.distanceMeters(place.lat(), place.lon(), latitude, longitude) <= 300;
     }
 
     private static Map<String, CatalogSource.Photo> validPhotos(List<CatalogSource.Photo> photos, Counts counts) {

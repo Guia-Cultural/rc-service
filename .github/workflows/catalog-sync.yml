@@ -2,13 +2,14 @@ name: Catálogo automático
 
 on:
   schedule:
-    - cron: '0 6 * * 1'
+    # Domingo 03:00 de Brasília (06:00 UTC). Mantenha igual a catalog.schedule-cron no application.properties.
+    - cron: '0 6 * * 0'
   workflow_dispatch:
     inputs:
       dry_run:
         description: Simular importação
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +27,7 @@ jobs:
       CATALOG_API_URL: "${{ vars.CATALOG_API_URL }}"
       CATALOG_SYNC_TOKEN: "${{ secrets.CATALOG_SYNC_TOKEN }}"
       DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}"
+      TRIGGER: "${{ github.event_name == 'schedule' && 'SCHEDULE' || 'MANUAL' }}"
     steps:
       - name: Sincronizar o catálogo cidade por cidade
         shell: bash
@@ -38,8 +40,25 @@ jobs:
           response=$(mktemp)
           trap 'rm -f -- "$response"' EXIT
 
+          # O Container App escala até zero: o primeiro acesso pode levar ~40 s para subir a API.
+          warm_up() {
+            local attempt code
+            for attempt in 1 2 3 4 5 6; do
+              code=$(curl --silent --output /dev/null --max-time 20 --write-out '%{http_code}' \
+                "$base_url/health") || code=000
+              if [[ $code == 200 ]]; then
+                return 0
+              fi
+              echo "API ainda iniciando (tentativa $attempt, HTTP $code)."
+              sleep 10
+            done
+            echo 'A API não respondeu ao /health.' >&2
+            return 1
+          }
+
           request() {
             local path=$1 code attempt
+            local delays=(5 15 30 60)
             for attempt in 1 2 3 4 5; do
               code=$(curl --silent --show-error --connect-timeout 20 --max-time 240 \
                 --request POST --header "X-Catalog-Sync-Token: $CATALOG_SYNC_TOKEN" \
@@ -47,7 +66,11 @@ jobs:
               case "$code" in
                 200|201) return 0 ;;
                 401|403) echo "Acesso ao catálogo negado (HTTP $code)." >&2; return 1 ;;
-                409|5??|000) if (( attempt < 5 )); then sleep 3; fi ;;
+                409|429|502|503|504|000)
+                  if (( attempt < 5 )); then
+                    echo "Catálogo respondeu HTTP $code; nova tentativa em ${delays[attempt - 1]} s."
+                    sleep "${delays[attempt - 1]}"
+                  fi ;;
                 *) echo "Falha ao chamar o catálogo (HTTP $code)." >&2; return 1 ;;
               esac
             done
@@ -58,14 +81,16 @@ jobs:
           write_summary() {
             {
               echo '## Catálogo automático'
-              jq -r '"Execução \(.id) — \(.status) · \(.nextCityIndex)/\(.totalCities) cidades · \(.apiCalls) chamadas externas",
+              jq -r '"Execução \(.id) — \(.status) · \(.triggerSource) · \(.nextCityIndex)/\(.totalCities) cidades · \(.apiCalls) chamadas externas",
+                     "Criados: \(.createdCount) · atualizados: \(.updatedCount) · inalterados: \(.unchangedCount) · protegidos: \(.lockedCount) · duplicados: \(.duplicateCount) · ignorados: \(.rejectedCount) · erros: \(.errorCount)",
                      (if .lastError then "\nÚltimo erro: \(.lastError)" else empty end),
                      "",
                      (.report[] | "- " + .)' <<< "$run"
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          request "/catalog/sync/runs?dryRun=$DRY_RUN"
+          warm_up
+          request "/catalog/sync/runs?dryRun=$DRY_RUN&trigger=$TRIGGER"
           run=$(< "$response")
           id=$(jq -er '.id' <<< "$run")
           if ! jq -e --argjson dry_run "$DRY_RUN" '.dryRun == $dry_run' <<< "$run" > /dev/null; then

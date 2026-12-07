@@ -16,6 +16,10 @@ public interface CatalogSyncRunRepository extends JpaRepository<CatalogSyncRun, 
 
     List<CatalogSyncRun> findTop20ByOrderByIdRunDesc();
 
+    Optional<CatalogSyncRun> findFirstByOrderByIdRunDesc();
+
+    Optional<CatalogSyncRun> findFirstByTriggerSourceOrderByIdRunDesc(String triggerSource);
+
     Optional<CatalogSyncRun> findFirstByStatusOrderByIdRunDesc(CatalogSyncRun.Status status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
