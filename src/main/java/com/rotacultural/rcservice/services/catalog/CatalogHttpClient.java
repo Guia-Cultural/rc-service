@@ -86,6 +86,9 @@ class CatalogHttpClient {
                     throw new Failure(host + " respondeu HTTP " + status, false, true, retryAfter);
                 }
                 failure = new Failure(host + " respondeu HTTP " + status, timeout, false, retryAfter);
+                // Gateway (502/504) ou "timeout" no corpo: a consulta é pesada, então só uma retentativa;
+                // quem chamou divide a consulta ou troca de espelho.
+                retries = timeout ? Math.min(maxRetries, 1) : maxRetries;
                 if (retryAfter > MAX_WAIT_SECONDS) {
                     // O provedor pede uma espera maior do que cabe no passo: fica pendente para a recuperação.
                     throw new Failure(failure.getMessage() + " (Retry-After " + retryAfter + " s)", timeout, true,
@@ -108,7 +111,7 @@ class CatalogHttpClient {
                 throw failure;
             }
             if (countApiCall instanceof ApiCallCounter counter) {
-                if (counter.secondsLeft() * 1000 <= delayMs) {
+                if (counter.secondsLeft() <= delayMs / 1000) {
                     throw failure;
                 }
                 counter.retried();

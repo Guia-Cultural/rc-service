@@ -74,29 +74,32 @@ class OsmPoiClient {
         CatalogHttpClient.Failure last = null;
         for (int round = 0; round < MIRROR_ROUNDS; round++) {
             boolean transientFailure = false;
+            long retryAfter = -1;
             for (String url : mirrors) {
                 try {
                     return select(query(url, query, countApiCall, 0).path("elements"));
                 } catch (CatalogHttpClient.Failure ex) {
                     last = ex;
                     transientFailure |= !ex.permanent;
+                    retryAfter = Math.max(retryAfter, ex.retryAfter);
                 }
             }
             if (!transientFailure || round == MIRROR_ROUNDS - 1) {
                 break;
             }
-            waitBeforeNextRound(round, last, countApiCall);
+            waitBeforeNextRound(round, retryAfter, last, countApiCall);
         }
         throw last;
     }
 
-    private void waitBeforeNextRound(int round, CatalogHttpClient.Failure last, Runnable countApiCall) {
+    private void waitBeforeNextRound(int round, long retryAfter, CatalogHttpClient.Failure last,
+                                     Runnable countApiCall) {
         long delayMs = http.backoffMillis(round + 1);
-        if (last.retryAfter >= 0) {
-            delayMs = Math.max(delayMs, last.retryAfter * 1000);
+        if (retryAfter >= 0) {
+            delayMs = Math.max(delayMs, retryAfter * 1000);
         }
         if (countApiCall instanceof CatalogHttpClient.ApiCallCounter counter) {
-            if (counter.secondsLeft() * 1000 <= delayMs) {
+            if (counter.secondsLeft() <= delayMs / 1000) {
                 throw last;
             }
             counter.retried();
