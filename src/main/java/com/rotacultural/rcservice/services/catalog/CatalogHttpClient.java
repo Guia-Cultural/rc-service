@@ -25,6 +25,7 @@ import java.util.stream.Collectors;
 
 @Component
 class CatalogHttpClient {
+    private static final long MAX_WAIT_SECONDS = 90;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
     private final Map<String, HostRequests> hosts = new ConcurrentHashMap<>();
     private final CatalogProperties properties;
@@ -43,6 +44,9 @@ class CatalogHttpClient {
     /** Versão com tempo limite e retentativas próprios, para consultas longas como a do Overpass por cidade. */
     JsonNode post(String url, String accept, Map<String, String> parameters, Runnable countApiCall,
                   int timeoutSeconds, int maxRetries) {
+        if (countApiCall instanceof ApiCallCounter counter) {
+            timeoutSeconds = (int) Math.max(5, Math.min(timeoutSeconds, counter.secondsLeft()));
+        }
         return send(request(URI.create(url), accept, timeoutSeconds)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(form(parameters)))
@@ -59,8 +63,9 @@ class CatalogHttpClient {
     private JsonNode send(HttpRequest request, Runnable countApiCall, int maxRetries) {
         String host = request.uri().getHost();
         for (int attempt = 0; ; attempt++) {
-            long delay = Math.min(90, 2L << Math.min(attempt, 6));
+            long delayMs = backoffMillis(attempt);
             Failure failure;
+            int retries = maxRetries;
             try {
                 waitForHost(host, countApiCall);
                 HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
@@ -74,27 +79,46 @@ class CatalogHttpClient {
                 // timeout permite dividir a consulta da cidade por categoria.
                 boolean timeout = status == 408 || status == 502 || status == 504
                         || (status >= 500 && (body.contains("timeout") || body.contains("time limit")));
-                failure = new Failure(host + " respondeu HTTP " + status, timeout);
-                if (!timeout && status != 429 && (status < 500 || status >= 600)) {
-                    throw failure;
+                long retryAfter = response.headers().firstValue("Retry-After").map(CatalogHttpClient::retryAfter).orElse(-1L);
+                boolean transientStatus = timeout || status == 429 || (status >= 500 && status < 600);
+                if (!transientStatus) {
+                    // 4xx (exceto 408/429): a consulta ou o acesso está errado e repetir não resolve.
+                    throw new Failure(host + " respondeu HTTP " + status, false, true, retryAfter);
                 }
-                delay = response.headers().firstValue("Retry-After")
-                        .map(CatalogHttpClient::retryAfter).orElse(delay);
-                if (delay < 0) {
-                    delay = Math.min(90, 2L << Math.min(attempt, 6));
+                failure = new Failure(host + " respondeu HTTP " + status, timeout, false, retryAfter);
+                if (retryAfter > MAX_WAIT_SECONDS) {
+                    // O provedor pede uma espera maior do que cabe no passo: fica pendente para a recuperação.
+                    throw new Failure(failure.getMessage() + " (Retry-After " + retryAfter + " s)", timeout, true,
+                            retryAfter);
+                }
+                if (retryAfter >= 0) {
+                    delayMs = retryAfter * 1000;
                 }
             } catch (IOException | JacksonException ex) {
                 boolean timeout = ex instanceof HttpTimeoutException;
                 failure = new Failure(host + (timeout ? " excedeu o tempo limite" : " falhou ao responder"), timeout);
+                // Repetir uma consulta que já estourou o tempo raramente funciona: o chamador divide a consulta
+                // (Wikidata) ou troca de espelho (Overpass).
+                retries = timeout ? 0 : maxRetries;
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Consulta do catálogo interrompida", ex);
             }
-            if (attempt >= maxRetries) {
+            if (attempt >= retries) {
                 throw failure;
             }
-            pause(Duration.ofSeconds(delay));
+            if (countApiCall instanceof ApiCallCounter counter) {
+                if (counter.secondsLeft() * 1000 <= delayMs) {
+                    throw failure;
+                }
+                counter.retried();
+            }
+            pause(Duration.ofMillis(delayMs));
         }
+    }
+
+    long backoffMillis(int attempt) {
+        return Math.min(MAX_WAIT_SECONDS * 1000, properties.getRetryBaseDelayMs() << Math.min(attempt, 6));
     }
 
     private void waitForHost(String host, Runnable countApiCall) {
@@ -112,7 +136,7 @@ class CatalogHttpClient {
         }
     }
 
-    private static void pause(Duration delay) {
+    static void pause(Duration delay) {
         try {
             Thread.sleep(delay);
         } catch (InterruptedException ex) {
@@ -128,13 +152,14 @@ class CatalogHttpClient {
                 .collect(Collectors.joining("&"));
     }
 
+    /** Retry-After em segundos (número ou data HTTP); -1 quando ausente ou inválido. */
     private static long retryAfter(String value) {
         try {
-            return Math.clamp(Long.parseLong(value.strip()), 0, 90);
+            return Math.max(0, Long.parseLong(value.strip()));
         } catch (NumberFormatException ex) {
             try {
-                return Math.clamp(Duration.between(ZonedDateTime.now(),
-                        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)).toSeconds(), 0, 90);
+                return Math.max(0, Duration.between(ZonedDateTime.now(),
+                        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)).toSeconds());
             } catch (DateTimeParseException invalidDate) {
                 return -1;
             }
@@ -145,12 +170,28 @@ class CatalogHttpClient {
         private Long lastRequestAt;
     }
 
+    /** Contador de chamadas do passo: além de contar, informa o tempo restante e as retentativas. */
+    interface ApiCallCounter extends Runnable {
+        void retried();
+
+        long secondsLeft();
+    }
+
     static class Failure extends RuntimeException {
         final boolean timeout;
+        // Repetir agora não adianta (erro 4xx, Retry-After longo ou tempo do passo esgotado).
+        final boolean permanent;
+        final long retryAfter;
 
         Failure(String message, boolean timeout) {
+            this(message, timeout, false, -1);
+        }
+
+        Failure(String message, boolean timeout, boolean permanent, long retryAfter) {
             super(message);
             this.timeout = timeout;
+            this.permanent = permanent;
+            this.retryAfter = retryAfter;
         }
     }
 }

@@ -32,6 +32,11 @@ public class CatalogProperties {
     private int osmMaxFood = 25;
     private int osmMaxLodging = 12;
     private int osmTimeoutSeconds = 90;
+    // Base da espera entre retentativas (dobra a cada tentativa, até 90 s); Retry-After do provedor tem prioridade.
+    private long retryBaseDelayMs = 2000;
+    // Cada passo precisa terminar antes dos 240 s do ingress da Azure: ao passar disso, as fontes que faltam
+    // ficam pendentes para a recuperação direcionada em vez de segurar a requisição.
+    private int stepDeadlineSeconds = 150;
     // Mantenha igual ao cron do .github/workflows/catalog-sync.yml (domingo 03:00 de Brasília = 06:00 UTC).
     private String scheduleCron = "0 0 3 * * SUN";
 }

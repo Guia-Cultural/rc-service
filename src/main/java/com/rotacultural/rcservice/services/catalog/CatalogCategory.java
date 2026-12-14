@@ -30,6 +30,11 @@ enum CatalogCategory {
         return null;
     }
 
+    /** Lista de classes para o VALUES do SPARQL (por exemplo, uma única classe quando a categoria estoura o tempo). */
+    static String sparqlValues(Set<String> classes) {
+        return classes.stream().sorted().map(qid -> "wd:" + qid).collect(Collectors.joining(" "));
+    }
+
     static String sparqlValues(CatalogCategory category) {
         return Arrays.stream(category == null ? values() : new CatalogCategory[]{category})
                 .flatMap(value -> value.classes.stream().sorted())
