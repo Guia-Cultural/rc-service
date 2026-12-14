@@ -33,6 +33,13 @@ public interface CatalogSyncRunRepository extends JpaRepository<CatalogSyncRun, 
             """, nativeQuery = true)
     int acquireLease(Long id, LocalDateTime now, LocalDateTime leaseUntil);
 
+    /** Devolve o lease quando o passo falha por erro inesperado, para o próximo passo não esperar 10 minutos. */
+    @Transactional
+    @Modifying(clearAutomatically = true)
+    @Query(value = "UPDATE catalog_sync_runs SET lease_until = NULL WHERE id_run = :id AND lease_until = :leaseUntil",
+            nativeQuery = true)
+    int releaseLease(Long id, LocalDateTime leaseUntil);
+
     @Transactional
     @Modifying(clearAutomatically = true)
     @Query(value = """
