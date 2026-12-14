@@ -16,9 +16,10 @@ import java.time.LocalDateTime;
 public class CatalogSyncRun {
 
     public enum Status { RUNNING, COMPLETED, COMPLETED_WITH_ERRORS, FAILED }
-    // SCHEDULE e MANUAL vêm do token do GitHub Actions; ADMIN do painel; CLI do CatalogImportRunner.
+    // SCHEDULE e MANUAL vêm do token do GitHub Actions; ADMIN do painel; CLI do CatalogImportRunner;
+    // RECOVERY é a execução direcionada às cidades/fontes pendentes.
     // Execuções antigas podem ter "TOKEN" gravado (a coluna é texto).
-    public enum TriggerSource { ADMIN, SCHEDULE, MANUAL, CLI }
+    public enum TriggerSource { ADMIN, SCHEDULE, MANUAL, CLI, RECOVERY }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
