@@ -28,6 +28,7 @@
     </scm>
     <properties>
         <java.version>25</java.version>
+        <jib.to.image>ghcr.io/guia-cultural/rc-service:prod</jib.to.image>
     </properties>
     <dependencies>
         <dependency>
@@ -135,10 +136,10 @@
                         </platforms>
                     </from>
                     <to>
-                        <image>acrrotacultural26.azurecr.io/rc-service:mvp</image>
+                        <image>${jib.to.image}</image>
                         <auth>
-                            <username>${env.RC_ACR_USERNAME}</username>
-                            <password>${env.RC_ACR_TOKEN}</password>
+                            <username>${env.RC_REGISTRY_USERNAME}</username>
+                            <password>${env.RC_REGISTRY_TOKEN}</password>
                         </auth>
                     </to>
                     <container>
