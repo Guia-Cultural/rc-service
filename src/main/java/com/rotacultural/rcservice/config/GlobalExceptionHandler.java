@@ -34,7 +34,9 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleResponseStatus(ResponseStatusException ex) {
         int status = ex.getStatusCode().value();
         String message = ex.getReason() != null ? ex.getReason() : "Erro na requisição";
+        // getHeaders() traz, por exemplo, o Retry-After do 409 da sincronização do catálogo.
         return ResponseEntity.status(ex.getStatusCode())
+                .headers(ex.getHeaders())
                 .body(buildBody(status, message, null));
     }
 

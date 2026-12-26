@@ -66,27 +66,46 @@ class WikidataClient {
         this.properties = properties;
     }
 
+    /**
+     * Consulta a cidade inteira; se estourar o tempo, divide por categoria e, se uma categoria ainda estourar,
+     * por classe. Cada consulta menor precisa caber nos 60 s do Wikidata Query Service.
+     */
     List<Item> fetch(CatalogSource.City city, Runnable countApiCall) {
         try {
-            return query(city, null, countApiCall);
+            return query(city, CatalogCategory.sparqlValues((CatalogCategory) null), countApiCall);
         } catch (CatalogHttpClient.Failure ex) {
             if (!ex.timeout) {
                 throw ex;
             }
-            Map<String, Item> byQid = new LinkedHashMap<>();
-            for (CatalogCategory category : CatalogCategory.values()) {
-                for (Item item : query(city, category, countApiCall)) {
-                    // As consultas por categoria já seguem a ordem de prioridade.
-                    byQid.putIfAbsent(item.qid(), item);
-                }
-            }
-            return List.copyOf(byQid.values());
         }
+        Map<String, Item> byQid = new LinkedHashMap<>();
+        for (CatalogCategory category : CatalogCategory.values()) {
+            // As consultas por categoria já seguem a ordem de prioridade.
+            for (Item item : queryCategory(city, category, countApiCall)) {
+                byQid.putIfAbsent(item.qid(), item);
+            }
+        }
+        return List.copyOf(byQid.values());
     }
 
-    private List<Item> query(CatalogSource.City city, CatalogCategory category, Runnable countApiCall) {
+    private List<Item> queryCategory(CatalogSource.City city, CatalogCategory category, Runnable countApiCall) {
+        try {
+            return query(city, CatalogCategory.sparqlValues(category), countApiCall);
+        } catch (CatalogHttpClient.Failure ex) {
+            if (!ex.timeout || category.classes.size() == 1) {
+                throw ex;
+            }
+        }
+        List<Item> items = new ArrayList<>();
+        for (String qid : category.classes.stream().sorted().toList()) {
+            items.addAll(query(city, CatalogCategory.sparqlValues(Set.of(qid)), countApiCall));
+        }
+        return items;
+    }
+
+    private List<Item> query(CatalogSource.City city, String classes, Runnable countApiCall) {
         JsonNode rows = http.post(properties.getWikidataSparqlUrl(), "application/sparql-results+json",
-                Map.of("query", QUERY.formatted(city.qid(), CatalogCategory.sparqlValues(category))), countApiCall)
+                Map.of("query", QUERY.formatted(city.qid(), classes)), countApiCall)
                 .path("results").path("bindings");
         if (!rows.isArray()) {
             throw new CatalogHttpClient.Failure("Wikidata retornou uma resposta inválida", false);

@@ -39,6 +39,19 @@ public class CatalogSyncController {
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.run());
     }
 
+    /**
+     * Recuperação direcionada: cria (201) ou retoma (200) uma execução só com as cidades/fontes pendentes.
+     * Sem pendências responde 204. Com um passo em andamento responde 409 com Retry-After.
+     */
+    @PostMapping("/recovery")
+    public ResponseEntity<CatalogRunResp> recover() {
+        var result = catalog.recover();
+        if (result.run() == null) {
+            return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.run());
+    }
+
     @PostMapping("/runs/{id}/step")
     public CatalogRunResp step(@PathVariable long id) {
         return catalog.step(id);

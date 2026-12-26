@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -18,6 +19,8 @@ import java.util.Map;
  */
 @Component
 class OsmPoiClient {
+    private static final int MIRROR_ROUNDS = 2;
+
     static final String GASTRONOMIA = "Gastronomia & Sabores";
     static final String HOSPEDAGEM = "Hospedagem";
 
@@ -56,20 +59,52 @@ class OsmPoiClient {
 
     record Result(List<Poi> food, List<Poi> lodging, int found, int rejected) {}
 
+    /**
+     * Alterna entre o espelho principal e o secundário do Overpass (serviços gratuitos diferentes). Cada tentativa
+     * conta uma chamada do orçamento. Só repete a rodada se a falha for transitória (5xx, 429, timeout) e respeita
+     * o Retry-After do provedor e o tempo restante do passo.
+     */
     Result fetch(CatalogSource.City city, Runnable countApiCall) {
         String query = QUERY.formatted(properties.getOsmTimeoutSeconds(), city.qid());
-        JsonNode response;
-        // Poucas retentativas: o passo inteiro precisa caber no lease de 10 minutos da execução.
-        try {
-            response = query(properties.getOverpassUrl(), query, countApiCall, 1);
-        } catch (CatalogHttpClient.Failure ex) {
-            String fallback = properties.getOverpassFallbackUrl();
-            if (fallback == null || fallback.isBlank()) {
-                throw ex;
-            }
-            response = query(fallback, query, countApiCall, 0);
+        List<String> mirrors = new ArrayList<>(List.of(properties.getOverpassUrl()));
+        String fallback = properties.getOverpassFallbackUrl();
+        if (fallback != null && !fallback.isBlank()) {
+            mirrors.add(fallback);
         }
-        return select(response.path("elements"));
+        CatalogHttpClient.Failure last = null;
+        for (int round = 0; round < MIRROR_ROUNDS; round++) {
+            boolean transientFailure = false;
+            long retryAfter = -1;
+            for (String url : mirrors) {
+                try {
+                    return select(query(url, query, countApiCall, 0).path("elements"));
+                } catch (CatalogHttpClient.Failure ex) {
+                    last = ex;
+                    transientFailure |= !ex.permanent;
+                    retryAfter = Math.max(retryAfter, ex.retryAfter);
+                }
+            }
+            if (!transientFailure || round == MIRROR_ROUNDS - 1) {
+                break;
+            }
+            waitBeforeNextRound(round, retryAfter, last, countApiCall);
+        }
+        throw last;
+    }
+
+    private void waitBeforeNextRound(int round, long retryAfter, CatalogHttpClient.Failure last,
+                                     Runnable countApiCall) {
+        long delayMs = http.backoffMillis(round + 1);
+        if (retryAfter >= 0) {
+            delayMs = Math.max(delayMs, retryAfter * 1000);
+        }
+        if (countApiCall instanceof CatalogHttpClient.ApiCallCounter counter) {
+            if (counter.secondsLeft() <= delayMs / 1000) {
+                throw last;
+            }
+            counter.retried();
+        }
+        CatalogHttpClient.pause(Duration.ofMillis(delayMs));
     }
 
     private JsonNode query(String url, String query, Runnable countApiCall, int maxRetries) {

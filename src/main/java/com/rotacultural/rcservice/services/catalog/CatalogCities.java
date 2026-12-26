@@ -13,12 +13,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
 class CatalogCities {
     private static final String PLAN_PREFIX = "@cities ";
+    private static final String SOURCES_PREFIX = "@sources ";
     private final List<CatalogSource.City> cities;
 
     CatalogCities(CatalogProperties properties) throws IOException {
@@ -83,10 +86,38 @@ class CatalogCities {
                 .toList();
     }
 
+    /** Cidade do catálogo pelo nome e UF registrados no relatório. */
+    Optional<CatalogSource.City> find(String name, String state) {
+        return cities.stream().filter(city -> city.name().equals(name) && city.state().equals(state)).findFirst();
+    }
+
+    /** Plano de uma execução de recuperação: só as cidades pendentes e, para cada uma, as fontes a refazer. */
+    String planRecovery(Map<CatalogSource.City, Set<String>> pending) {
+        String plan = PLAN_PREFIX + pending.keySet().stream().map(CatalogSource.City::qid)
+                .collect(Collectors.joining(","));
+        return plan + "\n" + SOURCES_PREFIX + pending.entrySet().stream()
+                .map(entry -> entry.getKey().qid() + "=" + String.join(",", entry.getValue()))
+                .collect(Collectors.joining(";"));
+    }
+
+    /** Fontes a processar por cidade; sem a linha @sources (execução completa), todas as fontes. */
+    Set<String> sourcesFor(String report, CatalogSource.City city) {
+        if (report == null) {
+            return CatalogReport.ALL_SOURCES;
+        }
+        return report.lines().filter(line -> line.startsWith(SOURCES_PREFIX)).findFirst()
+                .map(line -> Arrays.stream(line.substring(SOURCES_PREFIX.length()).split(";"))
+                        .filter(item -> item.startsWith(city.qid() + "="))
+                        .findFirst()
+                        .map(item -> Set.copyOf(Arrays.asList(item.substring(item.indexOf('=') + 1).split(","))))
+                        .orElse(CatalogReport.ALL_SOURCES))
+                .orElse(CatalogReport.ALL_SOURCES);
+    }
+
     static List<String> reportLines(String report) {
         if (report == null) {
             return List.of();
         }
-        return report.lines().skip(report.startsWith(PLAN_PREFIX) ? 1 : 0).toList();
+        return report.lines().filter(line -> !line.startsWith("@")).map(CatalogReport::withoutMarker).toList();
     }
 }

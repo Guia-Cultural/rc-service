@@ -3,11 +3,20 @@ name: Catálogo automático
 on:
   schedule:
     # Domingo 03:00 de Brasília (06:00 UTC). Mantenha igual a catalog.schedule-cron no application.properties.
+    # Atenção: o agendamento do GitHub Actions é "melhor esforço" e pode atrasar muito sob carga
+    # (o run de 13/12/2026 começou cerca de 15 h depois das 03:00). O atraso não é um erro da API.
     - cron: '0 6 * * 0'
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'full = sincronização completa; recover = refaz só as cidades/fontes pendentes (sem novo run completo)'
+        type: choice
+        options:
+          - full
+          - recover
+        default: full
       dry_run:
-        description: Simular importação
+        description: Simular importação (só vale para mode = full)
         type: boolean
         default: false
 
@@ -22,105 +31,19 @@ jobs:
   sync:
     if: vars.ENABLE_CATALOG_SYNC == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 300
     env:
       CATALOG_API_URL: "${{ vars.CATALOG_API_URL }}"
       CATALOG_SYNC_TOKEN: "${{ secrets.CATALOG_SYNC_TOKEN }}"
-      DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}"
+      DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && inputs.mode != 'recover' && 'true' || 'false' }}"
       TRIGGER: "${{ github.event_name == 'schedule' && 'SCHEDULE' || 'MANUAL' }}"
+      MODE: "${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'full' }}"
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
       - name: Sincronizar o catálogo cidade por cidade
         shell: bash
-        run: |
-          set -euo pipefail
-
-          : "${CATALOG_API_URL:?Defina CATALOG_API_URL}"
-          : "${CATALOG_SYNC_TOKEN:?Defina CATALOG_SYNC_TOKEN}"
-          base_url="${CATALOG_API_URL%/}"
-          response=$(mktemp)
-          trap 'rm -f -- "$response"' EXIT
-
-          # O Container App escala até zero: o primeiro acesso pode levar ~40 s para subir a API.
-          warm_up() {
-            local attempt code
-            for attempt in 1 2 3 4 5 6; do
-              code=$(curl --silent --output /dev/null --max-time 20 --write-out '%{http_code}' \
-                "$base_url/health") || code=000
-              if [[ $code == 200 ]]; then
-                return 0
-              fi
-              echo "API ainda iniciando (tentativa $attempt, HTTP $code)."
-              sleep 10
-            done
-            echo 'A API não respondeu ao /health.' >&2
-            return 1
-          }
-
-          request() {
-            local path=$1 code attempt
-            # Um passo de cidade grande pode passar dos 240 s do ingress; o servidor termina o passo
-            # sozinho (lease de 10 min) e responde 409 enquanto isso. As esperas somam cerca de 9 min.
-            local delays=(5 15 30 60 60 90 90 180)
-            for attempt in 1 2 3 4 5 6 7 8 9; do
-              code=$(curl --silent --show-error --connect-timeout 20 --max-time 240 \
-                --request POST --header "X-Catalog-Sync-Token: $CATALOG_SYNC_TOKEN" \
-                --output "$response" --write-out '%{http_code}' "$base_url$path") || code=000
-              case "$code" in
-                200|201) return 0 ;;
-                401|403) echo "Acesso ao catálogo negado (HTTP $code)." >&2; return 1 ;;
-                409|429|502|503|504|000)
-                  if (( attempt < 9 )); then
-                    echo "Catálogo respondeu HTTP $code; nova tentativa em ${delays[attempt - 1]} s."
-                    sleep "${delays[attempt - 1]}"
-                  fi ;;
-                *) echo "Falha ao chamar o catálogo (HTTP $code)." >&2; return 1 ;;
-              esac
-            done
-            echo "Retentativas do catálogo esgotadas (HTTP $code)." >&2
-            return 1
-          }
-
-          write_summary() {
-            {
-              echo '## Catálogo automático'
-              jq -r '"Execução \(.id) — \(.status) · \(.triggerSource) · \(.nextCityIndex)/\(.totalCities) cidades · \(.apiCalls) chamadas externas",
-                     "Criados: \(.createdCount) · atualizados: \(.updatedCount) · inalterados: \(.unchangedCount) · protegidos: \(.lockedCount) · duplicados: \(.duplicateCount) · ignorados: \(.rejectedCount) · erros: \(.errorCount)",
-                     (if .lastError then "\nÚltimo erro: \(.lastError)" else empty end),
-                     "",
-                     (.report[] | "- " + .)' <<< "$run"
-            } >> "$GITHUB_STEP_SUMMARY"
-          }
-
-          warm_up
-          request "/catalog/sync/runs?dryRun=$DRY_RUN&trigger=$TRIGGER"
-          run=$(< "$response")
-          id=$(jq -er '.id' <<< "$run")
-          if ! jq -e --argjson dry_run "$DRY_RUN" '.dryRun == $dry_run' <<< "$run" > /dev/null; then
-            echo 'A execução em aberto usa outro valor de dry-run.' >&2
-            write_summary
-            exit 1
-          fi
-
-          for ((step = 1; step <= 100; step++)); do
-            checkpoint=$(jq -er '.nextCityIndex' <<< "$run")
-            if ! request "/catalog/sync/runs/$id/step"; then
-              write_summary
-              exit 1
-            fi
-            run=$(< "$response")
-            if jq -e '.done' <<< "$run" > /dev/null; then
-              write_summary
-              jq -e '.status == "COMPLETED"' <<< "$run" > /dev/null
-              exit
-            fi
-            if [[ $(jq -er '.nextCityIndex' <<< "$run") == "$checkpoint" ]]; then
-              write_summary
-              echo 'A sincronização foi pausada sem avançar o checkpoint.' >&2
-              exit 1
-            fi
-            sleep 3
-          done
-
-          write_summary
-          echo 'A execução excedeu 100 passos.' >&2
-          exit 1
+        # Toda a lógica (warm-up, retentativas, recuperação direcionada, Job Summary) está em
+        # .github/scripts/catalog-sync.sh. Exit 0 só quando o status final é COMPLETED.
+        run: bash .github/scripts/catalog-sync.sh
