@@ -120,6 +120,8 @@ public class RecommendationsService {
 
         List<RecommendedPlaceResp> scored = new ArrayList<>();
 
+        // Primeiro filtra, depois converte em lote: converter um a um gerava consultas N+1.
+        List<Places> candidates = new ArrayList<>();
         for (Places place : approvedPlaces) {
             if (!destinationTokens.isEmpty() && !matchesDestination(place, destinationTokens)) {
                 continue;
@@ -141,7 +143,16 @@ public class RecommendationsService {
                 continue;
             }
 
-            LocResp locResp = placesService.toResponse(place);
+            candidates.add(place);
+        }
+
+        List<LocResp> responses = placesService.toResponses(candidates);
+        for (int i = 0; i < candidates.size(); i++) {
+            Places place = candidates.get(i);
+            LocResp locResp = responses.get(i);
+            boolean withinBudget = isWithinBudget(place, budget, dailyBudget);
+            boolean matchesPreference = place.getCategory() != null
+                    && safeCategoryIds.contains(place.getCategory().getIdCat());
             int score = 0;
             List<String> reasons = new ArrayList<>();
 

@@ -807,7 +807,7 @@ public class PlacesService {
         return toResponses(List.of(place)).get(0);
     }
 
-    private List<LocResp> toResponses(List<Places> places) {
+    public List<LocResp> toResponses(List<Places> places) {
         if (places == null || places.isEmpty()) {
             return List.of();
         }
