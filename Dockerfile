@@ -2,7 +2,8 @@
 # ==========================
 # Stage 1: Build
 # ==========================
-FROM eclipse-temurin:25-jdk AS builder
+# O JAR não depende de arquitetura: compila uma vez na máquina de build e reaproveita em amd64/arm64.
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25-jdk AS builder
 
 WORKDIR /app
 

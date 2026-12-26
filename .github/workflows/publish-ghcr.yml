@@ -1,0 +1,91 @@
+name: Publish GHCR image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: rc-service-ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push image to GHCR (Jib)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build and push container image to GHCR with Maven Jib
+        id: build
+        shell: bash
+        env:
+          RC_REGISTRY_USERNAME: ${{ github.actor }}
+          RC_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          chmod +x mvnw
+          image_base="ghcr.io/guia-cultural/rc-service"
+          extra_tags="${GITHUB_SHA}"
+          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            extra_tags="${extra_tags},prod"
+          fi
+          ./mvnw -B -ntp -DskipTests \
+            "-Djib.to.image=${image_base}:${GITHUB_SHA}" \
+            "-Djib.to.tags=${extra_tags}" \
+            compile jib:build
+          digest="$(tr -d '\r\n' < target/jib-image.digest)"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid Jib image digest: $digest"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "image=${image_base}@${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### GHCR Image Published"
+            echo ""
+            echo "- Image: \`${image_base}@${digest}\`"
+            echo "- Tags: \`${extra_tags}\`"
+            echo "- Source commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify image metadata and filesystem have no embedded secrets
+        shell: bash
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$IMAGE"
+          env_vars="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE")"
+          if echo "$env_vars" | grep -iE '(PASSWORD|SECRET|TOKEN|JWT|MYSQL_PWD|DB_URL|CREDENTIAL)='; then
+            echo "::error::Potential secret found in image ENV!"
+            exit 1
+          fi
+          labels="$(docker inspect --format '{{json .Config.Labels}}' "$IMAGE")"
+          echo "Image labels: $labels"
+          echo "Image user: $(docker inspect --format '{{.Config.User}}' "$IMAGE")"
+          # Conteúdo das camadas: arquivos proibidos no sistema inteiro e padrões de segredo na aplicação.
+          id="$(docker create "$IMAGE")"
+          docker export "$id" > image.tar
+          docker rm "$id" >/dev/null
+          if tar -tf image.tar | grep -E '(^|/)(\.env[^/]*|\.git/|id_rsa|id_ed25519|[^/]*\.sql\.gz|[^/]*secrets?\.(json|txt))$|^app/.*\.(pem|key|p12|jks)$'; then
+            echo "::error::Forbidden file inside the image"; exit 1
+          fi
+          mkdir scan && tar -xf image.tar -C scan app
+          if grep -rIlE 'AccountKey=[A-Za-z0-9+/=]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}' scan; then
+            echo "::error::Secret pattern inside the application layers"; exit 1
+          fi
+          rm -rf image.tar scan
+          docker logout ghcr.io
